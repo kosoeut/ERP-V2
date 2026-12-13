@@ -192,20 +192,49 @@ async function stopScannerSafe() {
   } catch (_) {}
 }
 
-function hideModalElement(el) {
-  if (!el) return;
+function isTopLevelOverlay(el) {
+  if (!el || el === document.body || el === document.documentElement) return false;
+  const id = el.id || '';
+  if (id === 'auth-screen' || id === 'sidebar-overlay') return false;
+  // Never treat inner modal sub-containers (modal-body, modal-box, modal-title, etc.) as the overlay
+  if (/-(body|box|title|header|footer|content)$/i.test(id)) return false;
+
+  if (id === 'app-modal' || id === 'scanner-modal' || id === 'qr-modal' || id === 'barcode-modal') {
+    return true;
+  }
+  return !!(el.classList?.contains('fixed') && el.classList?.contains('inset-0'));
+}
+
+function findEnclosingOverlay(el) {
+  let cur = el;
+  while (cur && cur !== document.body) {
+    if (isTopLevelOverlay(cur)) return cur;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function unhideInnerModalParts(overlayEl) {
+  if (!overlayEl) return;
+  overlayEl.querySelectorAll('#modal-body, #app-modal-body, #modal-box, #app-modal-box, #modal-title, #app-modal-title').forEach(part => {
+    part.classList.remove('hidden');
+  });
+}
+
+function hideOverlayElement(el) {
+  if (!el || !isTopLevelOverlay(el)) return;
   stopCameraStreams(el);
   el.classList.add('hidden');
   el.classList.remove('flex');
 }
 
-function forceCloseModal(specificModal = null) {
-  if (specificModal) {
-    hideModalElement(specificModal);
-    if (/scan|qr|barcode/i.test(specificModal.id || specificModal.textContent || '')) {
+function forceCloseModal(specificOverlay = null) {
+  if (specificOverlay && isTopLevelOverlay(specificOverlay)) {
+    hideOverlayElement(specificOverlay);
+    if (/scan|qr|barcode/i.test(specificOverlay.id || specificOverlay.textContent || '')) {
       stopScannerSafe();
     }
-    if (specificModal.id === 'app-modal') {
+    if (specificOverlay.id === 'app-modal') {
       try { Utils.closeModal?.(); } catch (_) {}
     }
     return;
@@ -213,26 +242,26 @@ function forceCloseModal(specificModal = null) {
 
   try { Utils.closeModal?.(); } catch (_) {}
   ['app-modal', 'scanner-modal', 'qr-modal', 'barcode-modal'].forEach(id => {
-    hideModalElement(document.getElementById(id));
+    hideOverlayElement(document.getElementById(id));
   });
   document.querySelectorAll('.fixed.inset-0:not(.hidden)').forEach(m => {
-    if (m.id !== 'auth-screen' && m.id !== 'sidebar-overlay') hideModalElement(m);
+    if (isTopLevelOverlay(m)) hideOverlayElement(m);
   });
   stopScannerSafe();
 }
 
-// Guarantee EVERY open modal has a working top-right X and Cancel/Close button
-function ensureModalControls(modalEl) {
-  if (!modalEl || modalEl.classList.contains('hidden')) return;
-  const box = modalEl.querySelector('#app-modal-box, .bg-white, .card') || modalEl.firstElementChild;
+// Ensure inner modal body is never stuck hidden, and every open modal has a working X button
+function ensureModalControls(overlayEl) {
+  if (!overlayEl || overlayEl.classList.contains('hidden')) return;
+  unhideInnerModalParts(overlayEl);
+
+  const box = overlayEl.querySelector('#app-modal-box, #modal-box, .bg-white, .card') || overlayEl.firstElementChild;
   if (!box) return;
 
-  // Ensure relative positioning so injected X sits cleanly in top-right
   if (getComputedStyle(box).position === 'static') {
     box.style.position = 'relative';
   }
 
-  // Re-bind any existing close buttons directly so they always work
   box.querySelectorAll('button').forEach(btn => {
     const txt = (btn.textContent || '').trim();
     const isX = /close/i.test(btn.id || '') || btn.hasAttribute('data-close-modal') || !!btn.querySelector('.fa-xmark,.fa-times,.fa-close') || /^[×✕x]$/i.test(txt);
@@ -243,12 +272,11 @@ function ensureModalControls(modalEl) {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        forceCloseModal(modalEl);
+        forceCloseModal(overlayEl);
       });
     }
   });
 
-  // If no X button exists anywhere in the modal, inject one in the top-right corner
   const hasX = [...box.querySelectorAll('button')].some(b => {
     const txt = (b.textContent || '').trim();
     return b.dataset.erpAutoX === '1' || /close/i.test(b.id || '') || !!b.querySelector('.fa-xmark,.fa-times,.fa-close') || /^[×✕x]$/i.test(txt);
@@ -265,7 +293,7 @@ function ensureModalControls(modalEl) {
     xBtn.onclick = (e) => {
       e.preventDefault();
       e.stopPropagation();
-      forceCloseModal(modalEl);
+      forceCloseModal(overlayEl);
     };
     box.appendChild(xBtn);
   }
@@ -277,13 +305,14 @@ function observeModals() {
 
   const scanOpenModals = () => {
     document.querySelectorAll('#app-modal, #scanner-modal, #qr-modal, #barcode-modal, .fixed.inset-0').forEach(m => {
-      if (m.id === 'auth-screen' || m.id === 'sidebar-overlay') return;
-      if (!m.classList.contains('hidden')) ensureModalControls(m);
+      if (isTopLevelOverlay(m) && !m.classList.contains('hidden')) {
+        ensureModalControls(m);
+      }
     });
   };
 
   const obs = new MutationObserver(() => scanOpenModals());
-  obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+  obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   scanOpenModals();
 }
 
@@ -359,7 +388,6 @@ function updateInstallButtonState() {
     return;
   }
 
-  // If no install button exists in header, inject one right before Sync/Currency controls
   if (!btn) {
     const syncBtn = findSyncButton();
     const headerRight = syncBtn?.parentElement;
@@ -730,38 +758,22 @@ function applyLanguage(nextLang) {
   if (langBtn) langBtn.textContent = nextLang === 'my' ? 'မြန်မာ' : 'EN';
 }
 
-function findEnclosingModal(el) {
-  let cur = el;
-  while (cur && cur !== document.body) {
-    const id = cur.id || '';
-    if (
-      id === 'app-modal' ||
-      /modal|scanner/i.test(id) ||
-      (cur.classList?.contains('fixed') && cur.classList?.contains('inset-0') && id !== 'auth-screen' && id !== 'sidebar-overlay')
-    ) {
-      return cur;
-    }
-    cur = cur.parentElement;
-  }
-  return null;
-}
-
 function bindGlobalModalClose() {
   if (document.body.dataset.modalCloseBound) return;
   document.body.dataset.modalCloseBound = '1';
 
   document.addEventListener('click', (e) => {
-    const directModal = findEnclosingModal(e.target);
-    if (directModal && e.target === directModal && !directModal.classList.contains('hidden')) {
-      forceCloseModal(directModal);
+    // Only close when clicking the outer backdrop directly
+    if (isTopLevelOverlay(e.target) && !e.target.classList.contains('hidden')) {
+      forceCloseModal(e.target);
       return;
     }
 
     const btn = e.target.closest('button, [data-close-modal]');
     if (!btn) return;
 
-    const modal = findEnclosingModal(btn);
-    if (!modal || modal.classList.contains('hidden')) return;
+    const overlay = findEnclosingOverlay(btn);
+    if (!overlay || overlay.classList.contains('hidden')) return;
 
     const txt = (btn.textContent || '').trim();
     const isCloseBtn =
@@ -774,16 +786,14 @@ function bindGlobalModalClose() {
 
     if (isCloseBtn) {
       e.preventDefault();
-      forceCloseModal(modal);
+      forceCloseModal(overlay);
     }
   }, true);
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       document.querySelectorAll('.fixed.inset-0:not(.hidden)').forEach(m => {
-        if (m.id !== 'auth-screen' && m.id !== 'sidebar-overlay') {
-          forceCloseModal(m);
-        }
+        if (isTopLevelOverlay(m)) forceCloseModal(m);
       });
     }
   });
