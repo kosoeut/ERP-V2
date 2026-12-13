@@ -3,7 +3,7 @@ import { Auth } from './core/auth.js';
 import { i18n } from './core/i18n.js';
 import { Utils } from './core/utils.js';
 
-const APP_VERSION = 'v2.0 Enterprise Cloud';
+const APP_VERSION = 'v2.0 Cloud';
 
 const MENU_GROUPS = [
   {
@@ -168,6 +168,57 @@ function getAllEls(...ids) {
   return out;
 }
 
+// Smart finders for v1.2 index.html controls
+function findCurrencySelect() {
+  return getEl('currency-select', 'cur-select', 'header-currency', 'global-currency')
+    || document.querySelector('header select');
+}
+
+function findSyncButton() {
+  return getEl('btn-sync', 'sync-btn', 'sync-badge', 'cloud-sync-btn', 'reads-btn')
+    || [...document.querySelectorAll('header button')].find(b =>
+      /reads|sync/i.test(b.textContent || '') || b.querySelector('.fa-rotate,.fa-arrows-rotate,.fa-sync')
+    );
+}
+
+function findLangButton() {
+  return getEl('btn-lang', 'lang-toggle', 'lang-btn', 'toggle-lang')
+    || [...document.querySelectorAll('header button')].find(b =>
+      /^(en|mm|my|မြန်မာ)$/i.test((b.textContent || '').trim())
+    );
+}
+
+function findLogoutButton() {
+  return getEl('btn-logout', 'logout-btn', 'sidebar-logout')
+    || [...document.querySelectorAll('#sidebar button, aside button')].find(b =>
+      b.querySelector('.fa-right-from-bracket, .fa-arrow-right-from-bracket, .fa-sign-out-alt, .fa-power-off')
+      || /logout|sign\s*out/i.test((b.title || '') + ' ' + (b.getAttribute('aria-label') || ''))
+    );
+}
+
+function styleLogoContainer(wrap, logoUrl) {
+  if (!wrap) return;
+  wrap.classList.remove(
+    'bg-blue-600', 'bg-blue-500', 'bg-blue-700', 'bg-indigo-600', 'bg-sky-600',
+    'text-white', 'w-8', 'h-8', 'w-9', 'h-9', 'w-10', 'h-10', 'w-11', 'h-11'
+  );
+  wrap.classList.add(
+    'bg-white', 'p-1.5', 'rounded-xl', 'shadow-sm', 'w-14', 'h-14',
+    'shrink-0', 'flex', 'items-center', 'justify-center', 'overflow-hidden'
+  );
+  wrap.style.backgroundColor = '#ffffff';
+  wrap.style.width = '56px';
+  wrap.style.height = '56px';
+
+  if (logoUrl) {
+    if (wrap.tagName === 'IMG') {
+      wrap.src = logoUrl;
+    } else {
+      wrap.innerHTML = '<img src="' + logoUrl + '" alt="Logo" class="w-full h-full object-contain" />';
+    }
+  }
+}
+
 function closeMobileSidebar() {
   const sb = getEl('sidebar');
   const ov = getEl('sidebar-overlay');
@@ -305,7 +356,7 @@ async function navigate(routeId) {
     main.innerHTML = '';
     if (cfg.tab && renderFn.length >= 2) await renderFn(main, cfg.tab);
     else await renderFn(main);
-    DB.updateSyncBadge();
+    DB.updateSyncBadge?.();
   } catch (err) {
     console.error('Module load error:', err);
     main.innerHTML = '<div class="card p-10 text-center text-rose-600 text-sm font-semibold">'
@@ -318,25 +369,66 @@ async function syncBrandAndCurrencies() {
     const settingsList = await DB.getAll('settings');
     const s = settingsList[0] || {};
     const nameEl = getEl('sidebar-company-name', 'brand-name', 'company-name');
-    const verEl = getEl('brand-version', 'app-version');
-    const logoEl = getEl('sidebar-logo-wrap', 'brand-logo', 'company-logo');
+    const authNameEl = getEl('auth-company-name');
+    const verEl = getEl('brand-version', 'app-version') || nameEl?.nextElementSibling;
+    const logoWrap = getEl('sidebar-logo-wrap', 'brand-logo', 'company-logo');
+    const authLogoWrap = getEl('auth-logo-wrap');
 
-    if (nameEl) nameEl.textContent = s.companyName || 'SmartBiz ERP';
-    if (verEl) verEl.textContent = APP_VERSION;
-    if (logoEl && s.logoUrl) {
-      if (logoEl.tagName === 'IMG') logoEl.src = s.logoUrl;
-      else logoEl.innerHTML = '<img src="' + s.logoUrl + '" class="w-full h-full object-contain rounded-lg" />';
+    const compName = s.companyName || 'SmartBiz ERP';
+    if (nameEl) nameEl.textContent = compName;
+    if (authNameEl) authNameEl.textContent = compName;
+    if (verEl && /v\d|cloud/i.test(verEl.textContent || '')) {
+      verEl.textContent = APP_VERSION;
     }
 
-    const curSel = getEl('currency-select', 'cur-select');
-    if (curSel && Array.isArray(s.currencies) && s.currencies.length) {
-      const prev = curSel.value || s.baseCurrency || 'MMK';
-      curSel.innerHTML = s.currencies.map(c =>
+    styleLogoContainer(logoWrap, s.logoUrl);
+    styleLogoContainer(authLogoWrap, s.logoUrl);
+
+    const currencies = Array.isArray(s.currencies) && s.currencies.length
+      ? s.currencies
+      : [
+          { code: 'MMK', rate: 1 },
+          { code: 'USD', rate: 4500 },
+          { code: 'THB', rate: 130 }
+        ];
+
+    const curSel = findCurrencySelect();
+    if (curSel) {
+      const prev = curSel.value || s.baseCurrency || currencies[0].code;
+      curSel.innerHTML = currencies.map(c =>
         '<option value="' + c.code + '"' + (c.code === prev ? ' selected' : '') + '>' + c.code + '</option>'
       ).join('');
-      if (Utils.setCurrencies) Utils.setCurrencies(s.currencies, s.baseCurrency);
+      if (Utils.setCurrencies) Utils.setCurrencies(currencies, s.baseCurrency || currencies[0].code);
     }
   } catch (_) {}
+}
+
+function updateSidebarUserDisplay(emp) {
+  const displayName = (emp?.name && !/^admin(\s*owner)?$/i.test(emp.name.trim()))
+    ? emp.name
+    : (emp?.email || emp?.name || 'Admin');
+  const displayRole = emp?.tier || 'Owner / Admin';
+
+  let uName = getEl('user-name', 'sidebar-user-name', 'current-user-name', 'emp-name');
+  let uRole = getEl('user-role', 'sidebar-user-role', 'current-user-role', 'emp-role');
+
+  if (!uName || !uRole) {
+    const logoutBtn = findLogoutButton();
+    const footer = logoutBtn?.closest('div');
+    if (footer) {
+      const textEls = [...footer.querySelectorAll('div, p, span')].filter(el =>
+        !el.querySelector('button') && el.children.length === 0 && (el.textContent || '').trim().length > 0
+      );
+      if (!uName && textEls[0]) uName = textEls[0];
+      if (!uRole && textEls[1]) uRole = textEls[1];
+    }
+  }
+
+  if (uName) {
+    uName.textContent = displayName;
+    uName.title = emp?.email || displayName;
+  }
+  if (uRole) uRole.textContent = displayRole;
 }
 
 async function openGlobalSearch() {
@@ -416,14 +508,15 @@ function bindTopbarAndPWA() {
   }
   if (ov) ov.onclick = closeMobileSidebar;
 
-  const syncBtn = getEl('btn-sync', 'sync-btn');
+  const syncBtn = findSyncButton();
   if (syncBtn) {
     syncBtn.onclick = async () => {
       try {
         syncBtn.disabled = true;
         const icon = syncBtn.querySelector('i');
         if (icon) icon.classList.add('fa-spin');
-        await DB.forceSyncAll();
+        if (DB.forceSyncAll) await DB.forceSyncAll();
+        else if (DB.clearCache) DB.clearCache();
         await syncBrandAndCurrencies();
         await navigate(currentRoute);
         Utils.toast('Synced latest data from Cloud!');
@@ -437,7 +530,7 @@ function bindTopbarAndPWA() {
     };
   }
 
-  const curSel = getEl('currency-select', 'cur-select');
+  const curSel = findCurrencySelect();
   if (curSel) {
     curSel.onchange = () => {
       if (Utils.setActiveCurrency) Utils.setActiveCurrency(curSel.value);
@@ -445,7 +538,7 @@ function bindTopbarAndPWA() {
     };
   }
 
-  const langBtn = getEl('btn-lang', 'lang-toggle');
+  const langBtn = findLangButton();
   if (langBtn) {
     langBtn.onclick = () => {
       const next = i18n.lang === 'my' ? 'en' : 'my';
@@ -465,11 +558,11 @@ function bindTopbarAndPWA() {
     }
   });
 
-  const logoutBtn = getEl('btn-logout', 'logout-btn');
+  const logoutBtn = findLogoutButton();
   if (logoutBtn) {
     logoutBtn.onclick = async () => {
       if (!confirm('Sign out of SmartBiz ERP?')) return;
-      DB.clearCache();
+      DB.clearCache?.();
       if (Auth.logout) await Auth.logout();
       window.location.reload();
     };
@@ -483,7 +576,7 @@ function bindTopbarAndPWA() {
   });
   if (installBtn) {
     installBtn.onclick = async () => {
-      if (!deferredInstallPrompt) return Utils.toast('App is already installed or use Browser Menu → Install App', 'info');
+      if (!deferredInstallPrompt) return Utils.toast('App is already installed or use Browser Menu -> Install App', 'info');
       deferredInstallPrompt.prompt();
       await deferredInstallPrompt.userChoice;
       deferredInstallPrompt = null;
@@ -499,11 +592,7 @@ async function startApp(employee) {
     canEditDelete: true, viewCostPrice: true, viewPnL: true, viewGPMargin: true
   };
 
-  const uName = getEl('user-name', 'sidebar-user-name');
-  const uRole = getEl('user-role', 'sidebar-user-role');
-  if (uName) uName.textContent = window.ERP.currentEmployee.name || window.ERP.currentEmployee.email || 'Admin';
-  if (uRole) uRole.textContent = window.ERP.currentEmployee.tier || 'Owner / Admin';
-
+  updateSidebarUserDisplay(window.ERP.currentEmployee);
   await syncBrandAndCurrencies();
   bindTopbarAndPWA();
 
