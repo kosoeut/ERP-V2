@@ -287,3 +287,15 @@ export async function renderExpenses(container) {
   });
   drawEx();
 }
+// Compatibility exports for v2.0 router
+export const renderPayments = typeof renderAccounts === 'function'
+  ? renderAccounts
+  : async (container) => {
+      if (typeof renderExpenses === 'function') return renderExpenses(container);
+    };
+
+export const renderExpenses = typeof renderAccounts === 'function'
+  ? renderAccounts
+  : async (container) => {
+      if (typeof renderPayments === 'function') return renderPayments(container);
+    };
