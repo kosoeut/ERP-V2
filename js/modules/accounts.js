@@ -2,12 +2,13 @@ import { DB } from '../core/db.js';
 import { Utils } from '../core/utils.js';
 import { Audit } from '../core/audit.js';
 import { TelegramAlert } from '../core/telegram.js';
+import { ExcelTool } from '../core/excel.js';
 
 const canEdit = () => (window.ERP?.canEditDelete ? window.ERP.canEditDelete() : true);
 
 function buildPaymentRow(p, isAr) {
   const due = Math.max(0, Number(p.dueAmount || 0));
-  const total = Number(p.grandTotal || 0);
+  const total = Number(p.grandTotal || p.total || 0);
   const paid = Math.max(0, total - due);
   const stCls = due <= 0
     ? 'bg-emerald-100 text-emerald-700'
@@ -39,6 +40,7 @@ function buildPaymentRow(p, isAr) {
 export async function renderPayments(container) {
   let activeTab = 'ar';
   let searchQ = '';
+  let latestRows = [];
 
   container.innerHTML = `
     <div id="acc-pay-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
@@ -48,7 +50,10 @@ export async function renderPayments(container) {
         <button type="button" id="tab-ar" class="btn-primary text-xs">A/R (Customers Due)</button>
         <button type="button" id="tab-ap" class="btn-secondary text-xs">A/P (Suppliers Due)</button>
       </div>
-      <input id="acc-pay-search" class="input-field text-xs py-1.5 w-60" placeholder="Search invoice, PO, party..." />
+      <div class="flex flex-wrap gap-2 items-center">
+        <input id="acc-pay-search" class="input-field text-xs py-1.5 w-56" placeholder="Search invoice, PO, party..." />
+        <button type="button" id="acc-pay-exp" class="btn-secondary text-xs"><i class="fa-solid fa-file-excel text-emerald-600"></i> Export</button>
+      </div>
     </div>
 
     <div class="card overflow-hidden">
@@ -100,6 +105,7 @@ export async function renderPayments(container) {
       const hay = [item.invoiceNo, item.poNo, item.customerName, item.supplierName, item.date].join(' ').toLowerCase();
       return hay.includes(q);
     });
+    latestRows = sourceList;
 
     document.getElementById('acc-pay-tbody').innerHTML = !sourceList.length
       ? '<tr><td colspan="7" class="p-8 text-center text-slate-400">No records found.</td></tr>'
@@ -167,24 +173,48 @@ export async function renderPayments(container) {
         };
       };
     });
+
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('tab-ar').onclick = () => { activeTab = 'ar'; refresh(); };
   document.getElementById('tab-ap').onclick = () => { activeTab = 'ap'; refresh(); };
   document.getElementById('acc-pay-search').oninput = (e) => { searchQ = e.target.value; refresh(); };
+  document.getElementById('acc-pay-exp').onclick = () => {
+    const isAr = activeTab === 'ar';
+    const rows = latestRows.map(p => {
+      const total = Number(p.grandTotal || p.total || 0);
+      const due = Math.max(0, Number(p.dueAmount || 0));
+      return {
+        DocNo: p.invoiceNo || p.poNo || p.id,
+        Date: p.date || '',
+        Party: isAr ? (p.customerName || '') : (p.supplierName || ''),
+        Total: total,
+        Paid: Math.max(0, total - due),
+        BalanceDue: due,
+        Status: p.paymentStatus || (due <= 0 ? 'Paid' : 'Unpaid')
+      };
+    });
+    ExcelTool.exportJSON(rows, `${isAr ? 'AR_Receivables' : 'AP_Payables'}_${Utils.today()}.xlsx`, isAr ? 'AR' : 'AP');
+  };
 
   await refresh();
 }
 
 export async function renderExpenses(container) {
   let searchQ = '';
+  let latestExpenses = [];
 
   container.innerHTML = `
     <div id="acc-exp-kpis" class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4"></div>
 
     <div class="card p-3.5 mb-4 flex flex-wrap gap-3 justify-between items-center">
       <input id="acc-exp-search" class="input-field text-xs py-1.5 w-60" placeholder="Search expense category, note, voucher..." />
-      <button id="acc-exp-add" class="btn-primary text-xs"><i class="fa-solid fa-plus"></i> Record Expense</button>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" id="acc-exp-export" class="btn-secondary text-xs"><i class="fa-solid fa-file-excel text-emerald-600"></i> Export</button>
+        <label class="btn-secondary text-xs cursor-pointer"><i class="fa-solid fa-file-import text-blue-600"></i> Import<input type="file" id="acc-exp-import" accept=".xlsx,.csv" class="hidden" /></label>
+        <button id="acc-exp-add" class="btn-primary text-xs"><i class="fa-solid fa-plus"></i> Record Expense</button>
+      </div>
     </div>
 
     <div class="card overflow-hidden">
@@ -212,6 +242,7 @@ export async function renderExpenses(container) {
       DB.getAll('expenseCategories'),
       DB.getAll('paymentMethods')
     ]);
+    latestExpenses = expenses;
 
     const today = Utils.today();
     const monthPrefix = today.slice(0, 7);
@@ -300,9 +331,38 @@ export async function renderExpenses(container) {
         refresh();
       };
     };
+
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('acc-exp-search').oninput = (e) => { searchQ = e.target.value; refresh(); };
+  document.getElementById('acc-exp-export').onclick = () => {
+    const rows = latestExpenses.map(x => ({
+      Date: x.date || '',
+      VoucherNo: x.voucherNo || x.id,
+      Category: x.category || 'General',
+      PaymentMethod: x.paymentMethod || x.method || 'Cash',
+      Amount: Number(x.amount || 0),
+      Note: x.note || x.description || ''
+    }));
+    ExcelTool.exportJSON(rows, `Expenses_${Utils.today()}.xlsx`, 'Expenses');
+  };
+  document.getElementById('acc-exp-import').onchange = (e) => ExcelTool.importFile(e.target.files[0], async (rows) => {
+    for (const r of rows) {
+      const amount = Math.abs(Number(r.Amount || r.amount || 0));
+      if (!amount) continue;
+      await DB.save('expenses', {
+        voucherNo: String(r.VoucherNo || r.voucherNo || Utils.genDocNo('EXP')).trim(),
+        date: String(r.Date || r.date || Utils.today()).trim(),
+        category: String(r.Category || r.category || 'General').trim(),
+        paymentMethod: String(r.PaymentMethod || r.paymentMethod || 'Cash').trim(),
+        amount,
+        note: String(r.Note || r.note || '').trim()
+      });
+    }
+    Utils.toast('Expenses imported!');
+    refresh();
+  });
 
   await refresh();
 }
