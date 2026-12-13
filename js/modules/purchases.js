@@ -8,6 +8,19 @@ import { explodeBomComponents } from './bom.js';
 
 const canMod = () => window.ERP?.canEditDelete ? window.ERP.canEditDelete() : true;
 
+async function launchScanInto(onCode) {
+  try {
+    const mod = await import('../core/scanner.js');
+    const sc = mod.Scanner || mod.default;
+    if (sc?.open) return sc.open(onCode);
+    if (sc?.scan) return sc.scan(onCode);
+    if (sc?.start) return sc.start(onCode);
+    Utils.toast('Scanner module not configured', 'error');
+  } catch (err) {
+    Utils.toast('Scanner error: ' + err.message, 'error');
+  }
+}
+
 async function adjustWarehouseStock(whId, items, multiplier) {
   const allProds = await DB.getAll('products');
   for (const l of (items || [])) {
@@ -83,7 +96,7 @@ function buildPoBomPreviewBox(bomProd, qty, idx, allProducts, warehouses) {
 }
 
 /* =========================================================
-   1. SUPPLIERS (360° PROFILE INSPECTOR + PARAGRAPH ADDRESS)
+1. SUPPLIERS (360° PROFILE INSPECTOR + PARAGRAPH ADDRESS)
    ========================================================= */
 export async function renderSuppliers(container) {
   const [suppliers, terms, purchases] = await Promise.all([
@@ -123,7 +136,10 @@ export async function renderSuppliers(container) {
         </div>
         <div><label class="text-xs font-semibold">Full Address (Paragraph)</label><textarea id="s-addr" rows="3" class="input-field">${s.address || ''}</textarea></div>
         <div><label class="text-xs font-semibold">Supplier Remarks / Bank Info (Paragraph)</label><textarea id="s-note" rows="2" class="input-field">${s.note || ''}</textarea></div>
-        <button type="submit" class="btn-primary w-full justify-center">Save Supplier</button>
+        <div class="flex justify-end gap-2 pt-2 border-t">
+          <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
+          <button type="submit" class="btn-primary">Save Supplier</button>
+        </div>
       </form>`, 'md');
 
     document.getElementById('f-sup').onsubmit = async (e) => {
@@ -161,7 +177,7 @@ export async function renderSuppliers(container) {
             <tr class="clickable-row" data-insp-sup="${s.id}">
               <td class="p-3"><div class="font-bold text-slate-800">${s.name}</div><div class="font-mono text-[11px] text-slate-400">${s.code || '-'}</div></td>
               <td class="p-3"><div>${s.contact || '-'}</div><div class="text-slate-400">${s.phone || ''}</div></td>
-              <td class="p-3 text-slate-500 max-w-[200px] truncate">${s.address || '-'}</td>
+              <td class="p-3 text-slate-500 max-w-[200px] whitespace-pre-line">${s.address || '-'}</td>
               <td class="p-3"><span class="badge bg-slate-100 text-slate-700">${term?.name || 'COD'}</span></td>
               <td class="p-3 text-right font-bold ${apDue > 0 ? 'text-rose-600' : 'text-emerald-600'}" data-sort="${apDue}">${Utils.formatMoney(apDue)}</td>
               <td class="p-3 text-right whitespace-nowrap space-x-2">${canMod() ? `<button data-ed-s="${s.id}" class="text-blue-600 font-semibold">Edit</button><button data-dl-s="${s.id}" class="text-rose-600">Delete</button>` : ''}</td>
@@ -187,6 +203,7 @@ export async function renderSuppliers(container) {
     });
     tbody.querySelectorAll('[data-ed-s]').forEach(b => b.onclick = () => openSupModal(suppliers.find(x => x.id === b.dataset.edS)));
     tbody.querySelectorAll('[data-dl-s]').forEach(b => b.onclick = async () => { if (confirm('Delete supplier?')) { await DB.remove('suppliers', b.dataset.dlS); renderSuppliers(container); } });
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('sup-search').oninput = drawSup;
@@ -200,7 +217,7 @@ export async function renderSuppliers(container) {
 }
 
 /* =========================================================
-   2. WIDE PURCHASE ORDERS (INLINE BOM PREVIEW & EXPLODE + GRN)
+2. WIDE PURCHASE ORDERS (BOM + PARTIAL RECEIVING QTY + SCAN)
    ========================================================= */
 export async function renderPurchases(container) {
   const [purchases, suppliers, products, warehouses, taxTiers, payTerms, payMethods, settingsList] = await Promise.all([
@@ -407,10 +424,15 @@ export async function renderPurchases(container) {
       document.getElementById('insp-po-grn').onclick = () => {
         Utils.openModal(`Partial Goods Receiving (GRN) — ${po.poNo}`, `
           <form id="f-po-grn" class="space-y-3" novalidate>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
               <div><label class="text-xs font-semibold">Receive Date</label><input id="grn-date" type="date" class="input-field text-xs" value="${Utils.today()}"></div>
               <div><label class="text-xs font-semibold">Receive Into Warehouse</label>
                 <select id="grn-wh" class="input-field text-xs">${warehouses.map(w => `<option value="${w.id}" ${w.id === po.warehouseId ? 'selected' : ''}>${w.name}</option>`).join('')}</select>
+              </div>
+              <div class="flex justify-end">
+                <button type="button" id="grn-scan-btn" class="btn-secondary text-xs w-full justify-center text-blue-700 border-blue-200 bg-blue-50/70">
+                  <i class="fa-solid fa-barcode mr-1"></i> Scan to Receive (+1)
+                </button>
               </div>
             </div>
             <div class="border rounded-xl overflow-x-auto">
@@ -438,6 +460,28 @@ export async function renderPurchases(container) {
               <button type="submit" class="btn-primary">Confirm GRN &amp; Add FIFO Stock</button>
             </div>
           </form>`, 'lg');
+
+        document.getElementById('grn-scan-btn').onclick = () => {
+          launchScanInto((code) => {
+            const q = String(code || '').trim().toLowerCase();
+            if (!q) return;
+            const prod = products.find(p =>
+              String(p.barcode || '').trim().toLowerCase() === q ||
+              String(p.sku || '').trim().toLowerCase() === q
+            );
+            const matchIdx = items.findIndex(it =>
+              (prod && it.productId === prod.id) ||
+              String(it.name || '').toLowerCase() === q
+            );
+            if (matchIdx < 0) return Utils.toast(`Scanned item not in this PO: ${code}`, 'error');
+            const inp = document.querySelector(`[data-grnq="${matchIdx}"]`);
+            if (!inp || inp.disabled) return Utils.toast(`${items[matchIdx].name} is already fully received`, 'info');
+            const max = Number(inp.max || 0);
+            const next = Math.min(max, Number(inp.value || 0) + 1);
+            inp.value = next;
+            Utils.toast(`${items[matchIdx].name}: Receive Now = ${next} / ${max}`);
+          });
+        };
 
         document.getElementById('f-po-grn').onsubmit = async (e) => {
           e.preventDefault();
@@ -484,16 +528,20 @@ export async function renderPurchases(container) {
     }
   };
 
-  /* WIDE SO-STYLE PO CREATION / EDIT MODAL WITH INLINE BOM PREVIEW & EXPLODE */
+  /* WIDE SO-STYLE PO CREATION / EDIT MODAL WITH INLINE BOM PREVIEW, PARTIAL QTY & SCAN */
   const openPoModal = (existing = null, preloadedItems = null, preloadedNote = '') => {
     const po = existing || {
       date: Utils.today(), supplierId: suppliers[0]?.id || '', warehouseId: warehouses[0]?.id || '',
       taxTierId: taxTiers[0]?.id || '', paymentTermId: payTerms[0]?.id || '',
       paymentMethod: payMethods[0]?.name || 'Cash', paidAmount: 0,
       receivingStatus: 'Received', voucherDiscVal: 0, voucherDiscType: 'amt', note: preloadedNote,
-      items: preloadedItems || (products[0] ? [{ productId: products[0].id, qty: 10, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : [])
+      items: preloadedItems || (products[0] ? [{ productId: products[0].id, qty: 10, recvNow: 10, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }] : [])
     };
-    const lines = JSON.parse(JSON.stringify(po.items || []));
+    const defaultMode = po.receivingStatus === 'Pending' ? 'PENDING' : po.receivingStatus === 'Partial' ? 'PARTIAL' : 'FULL';
+    const lines = JSON.parse(JSON.stringify(po.items || [])).map(l => ({
+      ...l,
+      recvNow: l.receivedQty !== undefined ? Number(l.receivedQty) : (defaultMode === 'FULL' ? Number(l.qty || 0) : 0)
+    }));
     let userEditedPaid = !!existing;
 
     Utils.openModal(existing ? `Edit Purchase Order: ${po.poNo}` : 'Create Professional Purchase Order (FIFO)', `
@@ -506,22 +554,27 @@ export async function renderPurchases(container) {
           <div><label class="text-[11px] font-semibold">Payment Term</label><select id="po-term" class="input-field text-xs">${payTerms.map(t => `<option value="${t.id}" data-days="${t.days}" ${t.id === po.paymentTermId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
           <div><label class="text-[11px] font-semibold">Receiving Mode (GRN)</label>
             <select id="po-rec-mode" class="input-field text-xs">
-              <option value="FULL" ${(po.receivingStatus || 'Received') === 'Received' ? 'selected' : ''}>Receive All Now (Add Stock &amp; FIFO Now)</option>
-              <option value="PENDING" ${po.receivingStatus === 'Pending' ? 'selected' : ''}>Hold / Partial Receiving Later (GRN Batches)</option>
+              <option value="FULL" ${defaultMode === 'FULL' ? 'selected' : ''}>Receive All Now (Add Stock &amp; FIFO Now)</option>
+              <option value="PARTIAL" ${defaultMode === 'PARTIAL' ? 'selected' : ''}>Partial Receive Now (Enter Qty per item)</option>
+              <option value="PENDING" ${defaultMode === 'PENDING' ? 'selected' : ''}>Hold / Receive Later (0 Received Now)</option>
             </select>
           </div>
         </div>
 
         <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t">
           <span class="text-xs font-bold text-slate-700"><i class="fa-solid fa-boxes-stacked mr-1 text-emerald-600"></i> Purchase Line Items <span class="font-normal text-slate-400">(Select a [BOM] item to view parts &amp; explode)</span></span>
-          <button type="button" id="po-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
+          <div class="flex gap-2">
+            <button type="button" id="po-scan-btn" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan Product</button>
+            <button type="button" id="po-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
+          </div>
         </div>
 
         <div class="border rounded-xl overflow-x-auto max-h-72">
           <table class="w-full text-xs text-left">
             <thead class="bg-slate-50 border-b text-slate-600">
               <tr>
-                <th class="p-2">Product</th><th class="p-2 text-center">Qty</th>
+                <th class="p-2">Product</th><th class="p-2 text-center">Order Qty</th>
+                <th id="po-th-recv" class="p-2 text-center ${defaultMode === 'PARTIAL' ? '' : 'hidden'}">Recv Now</th>
                 <th class="p-2 text-right">Unit Cost</th><th class="p-2">Line Discount</th>
                 <th class="p-2 text-right">Net Total</th><th class="p-2 w-8"></th>
               </tr>
@@ -573,7 +626,6 @@ export async function renderPurchases(container) {
         const cell = document.getElementById(`po-lt-${idx}`);
         if (cell) cell.textContent = Utils.formatMoney(net);
 
-        // Live-update inline BOM parts list when Qty changes (no focus loss)
         const bomPartsBox = document.getElementById(`po-bom-parts-${idx}`);
         if (bomPartsBox && prod?.type === 'bom') {
           bomPartsBox.innerHTML = buildPoBomPartsHtml(prod, qty, products, warehouses);
@@ -603,11 +655,16 @@ export async function renderPurchases(container) {
     };
 
     const renderPoLines = () => {
+      const isPartial = document.getElementById('po-rec-mode').value === 'PARTIAL';
+      document.getElementById('po-th-recv').classList.toggle('hidden', !isPartial);
+
       const tbody = document.getElementById('po-lines');
       tbody.innerHTML = !lines.length
-        ? `<tr><td colspan="6" class="p-4 text-center text-slate-400">Click "+ Add Item" to add products.</td></tr>`
+        ? `<tr><td colspan="${isPartial ? 7 : 6}" class="p-4 text-center text-slate-400">Click "+ Add Item" or "Scan Product" to add items.</td></tr>`
         : lines.map((l, idx) => {
             const prod = products.find(p => p.id === l.productId);
+            const recvVal = Math.min(Number(l.qty || 0), Math.max(0, Number(l.recvNow ?? 0)));
+            l.recvNow = recvVal;
             return `
               <tr class="align-top">
                 <td class="p-1.5">
@@ -618,6 +675,7 @@ export async function renderPurchases(container) {
                   ${buildPoBomPreviewBox(prod, l.qty, idx, products, warehouses)}
                 </td>
                 <td class="p-1.5"><input type="number" min="1" step="any" data-lq="${idx}" class="input-field line-qty-input text-xs py-1" value="${l.qty}"></td>
+                <td class="p-1.5 ${isPartial ? '' : 'hidden'}"><input type="number" min="0" max="${l.qty}" step="any" data-lrq="${idx}" class="input-field line-qty-input text-xs py-1 border-indigo-300 bg-indigo-50/40" value="${recvVal}" title="Partial Receive Now Qty"></td>
                 <td class="p-1.5"><input type="number" min="0" step="any" data-lc="${idx}" class="input-field line-price-input text-xs py-1" value="${l.cost}"></td>
                 <td class="p-1.5">
                   <div class="disc-combo">
@@ -632,10 +690,10 @@ export async function renderPurchases(container) {
 
       tbody.querySelectorAll('[data-lp]').forEach(el => el.onchange = () => {
         const p = products.find(x => x.id === el.value);
-        lines[el.dataset.lp] = { productId: p.id, qty: lines[el.dataset.lp].qty, cost: p.cost || 0, discVal: 0, discType: 'amt', fromBom: '' };
+        const curQty = lines[el.dataset.lp].qty;
+        lines[el.dataset.lp] = { productId: p.id, qty: curQty, recvNow: Math.min(curQty, lines[el.dataset.lp].recvNow || 0), cost: p.cost || 0, discVal: 0, discType: 'amt', fromBom: '' };
         renderPoLines();
       });
-      // Inline Explode Button inside BOM line
       tbody.querySelectorAll('[data-po-explode]').forEach(btn => btn.onclick = () => {
         const idx = Number(btn.dataset.poExplode);
         const line = lines[idx];
@@ -646,6 +704,7 @@ export async function renderPurchases(container) {
           return {
             productId: item.productId,
             qty: item.qty,
+            recvNow: item.qty,
             cost: Number(partProd?.cost || 0),
             discVal: 0,
             discType: 'amt',
@@ -656,7 +715,26 @@ export async function renderPurchases(container) {
         renderPoLines();
         Utils.toast(`Exploded "${bp.name}" into ${exploded.length} component parts!`, 'info');
       });
-      tbody.querySelectorAll('[data-lq]').forEach(el => el.oninput = () => { lines[el.dataset.lq].qty = Number(el.value) || 0; updatePoTotalsOnly(); });
+      tbody.querySelectorAll('[data-lq]').forEach(el => el.oninput = () => {
+        const idx = Number(el.dataset.lq);
+        const newQty = Number(el.value) || 0;
+        lines[idx].qty = newQty;
+        const rInp = tbody.querySelector(`[data-lrq="${idx}"]`);
+        if (rInp) {
+          rInp.max = newQty;
+          if (Number(rInp.value) > newQty) {
+            rInp.value = newQty;
+            lines[idx].recvNow = newQty;
+          }
+        }
+        updatePoTotalsOnly();
+      });
+      tbody.querySelectorAll('[data-lrq]').forEach(el => el.oninput = () => {
+        const idx = Number(el.dataset.lrq);
+        const maxQ = Number(lines[idx].qty || 0);
+        const v = Math.min(maxQ, Math.max(0, Number(el.value) || 0));
+        lines[idx].recvNow = v;
+      });
       tbody.querySelectorAll('[data-lc]').forEach(el => el.oninput = () => { lines[el.dataset.lc].cost = Number(el.value) || 0; updatePoTotalsOnly(); });
       tbody.querySelectorAll('[data-ldv]').forEach(el => el.oninput = () => { lines[el.dataset.ldv].discVal = Number(el.value) || 0; updatePoTotalsOnly(); });
       tbody.querySelectorAll('[data-ldt]').forEach(el => el.onchange = () => { lines[el.dataset.ldt].discType = el.value; updatePoTotalsOnly(); });
@@ -665,6 +743,7 @@ export async function renderPurchases(container) {
     };
 
     renderPoLines();
+    document.getElementById('po-rec-mode').onchange = renderPoLines;
     document.getElementById('po-paid').oninput = () => { userEditedPaid = true; };
     ['po-tax', 'po-pm', 'po-vdt'].forEach(id => document.getElementById(id).onchange = () => {
       if (id === 'po-pm') userEditedPaid = false;
@@ -674,8 +753,32 @@ export async function renderPurchases(container) {
 
     document.getElementById('po-add-ln').onclick = () => {
       if (!products.length) return Utils.toast('Add products first', 'error');
-      lines.push({ productId: products[0].id, qty: 1, cost: products[0].cost || 0, discVal: 0, discType: 'amt' });
+      lines.push({ productId: products[0].id, qty: 1, recvNow: 1, cost: products[0].cost || 0, discVal: 0, discType: 'amt' });
       renderPoLines();
+    };
+
+    document.getElementById('po-scan-btn').onclick = () => {
+      launchScanInto((code) => {
+        const q = String(code || '').trim().toLowerCase();
+        if (!q) return;
+        const hit = products.find(p =>
+          String(p.barcode || '').trim().toLowerCase() === q ||
+          String(p.sku || '').trim().toLowerCase() === q ||
+          String(p.name || '').trim().toLowerCase() === q
+        );
+        if (!hit) return Utils.toast(`Product not found for code: ${code}`, 'error');
+
+        const existingLine = lines.find(l => l.productId === hit.id);
+        if (existingLine) {
+          existingLine.qty = Number(existingLine.qty || 0) + 1;
+          existingLine.recvNow = Math.min(existingLine.qty, Number(existingLine.recvNow || 0) + 1);
+          Utils.toast(`+1 Qty: ${hit.name} (Total: ${existingLine.qty})`);
+        } else {
+          lines.push({ productId: hit.id, qty: 1, recvNow: 1, cost: hit.cost || 0, discVal: 0, discType: 'amt' });
+          Utils.toast(`Added: ${hit.name}`);
+        }
+        renderPoLines();
+      });
     };
 
     document.getElementById('f-po').onsubmit = async (e) => {
@@ -709,25 +812,45 @@ export async function renderPurchases(container) {
         const poNo = existing?.poNo || Utils.genDocNo('PO');
         const discRatio = t.subtotal > 0 ? Math.max(0, (t.subtotal - t.voucherDiscAmt) / t.subtotal) : 1;
 
-        const enrichedItems = validLines.map(l => ({
-          ...l,
-          qty: Number(l.qty),
-          cost: Number(l.cost || 0),
-          receivedQty: recMode === 'FULL' ? Number(l.qty) : 0,
-          name: products.find(p => p.id === l.productId)?.name || ''
-        }));
+        const enrichedItems = validLines.map(l => {
+          const orderedQty = Number(l.qty);
+          const receivedQty = recMode === 'FULL'
+            ? orderedQty
+            : recMode === 'PARTIAL'
+              ? Math.min(orderedQty, Math.max(0, Number(l.recvNow || 0)))
+              : 0;
+          return {
+            ...l,
+            qty: orderedQty,
+            cost: Number(l.cost || 0),
+            receivedQty,
+            name: products.find(p => p.id === l.productId)?.name || ''
+          };
+        });
 
         const receipts = [];
-        if (recMode === 'FULL') {
-          await adjustWarehouseStock(wh.id, enrichedItems, 1);
-          for (const l of enrichedItems) {
-            const effUnitCost = Number(l.netUnitCost || l.cost) * discRatio;
-            await FIFO.addLayer({ productId: l.productId, warehouseId: wh.id, qty: l.qty, unitCost: effUnitCost, date, refNo: poNo, source: 'PURCHASE' });
+        const initialReceivedItems = enrichedItems.filter(l => l.receivedQty > 0);
+        if (initialReceivedItems.length > 0) {
+          const batchForStock = initialReceivedItems.map(l => ({
+            productId: l.productId,
+            name: l.name,
+            warehouseId: wh.id,
+            qty: l.receivedQty,
+            cost: Number(l.netUnitCost || l.cost) * discRatio,
+            netUnitCost: Number(l.netUnitCost || l.cost) * discRatio
+          }));
+          await adjustWarehouseStock(wh.id, batchForStock, 1);
+          const grnNo = Utils.genDocNo('GRN');
+          for (const bl of batchForStock) {
+            await FIFO.addLayer({
+              productId: bl.productId, warehouseId: wh.id, qty: bl.qty,
+              unitCost: bl.cost, date, refNo: poNo, source: recMode === 'FULL' ? 'PURCHASE' : `GRN:${grnNo}`
+            });
           }
           receipts.push({
-            grnNo: Utils.genDocNo('GRN'), date, warehouseId: wh.id, warehouseName: wh?.name || wh.id,
-            note: 'Full initial receipt',
-            items: enrichedItems.map(l => ({ productId: l.productId, name: l.name, warehouseId: wh.id, qty: l.qty, cost: Number(l.netUnitCost || l.cost) * discRatio }))
+            grnNo, date, warehouseId: wh.id, warehouseName: wh?.name || wh.id,
+            note: recMode === 'FULL' ? 'Full initial receipt' : 'Initial partial receipt',
+            items: batchForStock.map(b => ({ productId: b.productId, name: b.name, warehouseId: b.warehouseId, qty: b.qty, cost: b.cost }))
           });
         }
 
@@ -801,6 +924,7 @@ export async function renderPurchases(container) {
       await DB.remove('purchases', po.id);
       Utils.toast('PO deleted & FIFO reversed!'); renderPurchases(container);
     });
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('po-search').oninput = drawPOs;
@@ -851,7 +975,7 @@ function printPO(po, settings) {
 }
 
 /* =========================================================
-   3. PURCHASE RETURNS / DEBIT NOTES (FIFO + SMOOTH INPUTS)
+3. PURCHASE RETURNS / DEBIT NOTES (FIFO + SMOOTH INPUTS)
    ========================================================= */
 export async function renderPurchaseReturns(container) {
   const [allReturns, purchases, warehouses, settingsList] = await Promise.all([
@@ -1042,6 +1166,7 @@ export async function renderPurchaseReturns(container) {
         settings, forceA4: true
       });
     });
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('pr-search').oninput = drawList;
@@ -1049,3 +1174,4 @@ export async function renderPurchaseReturns(container) {
   document.getElementById('btn-exp-pret').onclick = () => ExcelTool.exportJSON(purReturns, `Purchase_Returns_${Utils.today()}.xlsx`, 'PurchaseReturns');
   drawList();
 }
+// === END OF purchases.js ===
