@@ -1,15 +1,21 @@
 import { DB } from '../core/db.js';
 import { Utils } from '../core/utils.js';
+import { ExcelTool } from '../core/excel.js';
 
 export async function renderCustomers(container) {
   let query = '';
+  let latestCustomers = [];
 
   container.innerHTML = `
     <div id="cus-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
 
     <div class="card p-3.5 mb-4 flex flex-wrap gap-3 justify-between items-center">
-      <input id="cus-search" class="input-field text-xs py-1.5 w-64" placeholder="Search customer name, phone, email..." />
-      <button id="cus-add-btn" class="btn-primary text-xs"><i class="fa-solid fa-user-plus"></i> Add Customer</button>
+      <input id="cus-search" class="input-field text-xs py-1.5 w-64" placeholder="Search customer name, phone, email, address..." />
+      <div class="flex flex-wrap gap-2">
+        <button id="cus-exp-btn" class="btn-secondary text-xs"><i class="fa-solid fa-file-excel text-emerald-600"></i> Export</button>
+        <label class="btn-secondary text-xs cursor-pointer"><i class="fa-solid fa-file-import text-blue-600"></i> Import<input type="file" id="cus-imp-file" accept=".xlsx,.csv" class="hidden" /></label>
+        <button id="cus-add-btn" class="btn-primary text-xs"><i class="fa-solid fa-user-plus"></i> Add Customer</button>
+      </div>
     </div>
 
     <div class="card overflow-hidden">
@@ -17,7 +23,7 @@ export async function renderCustomers(container) {
         <table class="w-full text-xs text-left">
           <thead class="bg-slate-50 border-b text-slate-500">
             <tr>
-              <th class="p-2.5">Customer</th>
+              <th class="p-2.5">Customer &amp; Address</th>
               <th class="p-2.5">Contact</th>
               <th class="p-2.5">Price Tier</th>
               <th class="p-2.5 text-right">Credit Limit</th>
@@ -32,25 +38,33 @@ export async function renderCustomers(container) {
   `;
 
   const openEditor = async (existing = null) => {
-    const tiers = await DB.getAll('priceTiers');
+    const tiers = await DB.getAll('customerTiers').catch(() => []);
+    const fallbackTiers = tiers.length ? tiers : await DB.getAll('priceTiers').catch(() => []);
     const tierOpts = `<option value="">Standard / Default</option>` +
-      tiers.map(t => `<option value="${t.name}" ${existing?.priceTier === t.name ? 'selected' : ''}>${t.name}</option>`).join('');
+      fallbackTiers.map(t => `<option value="${t.name}" ${existing?.priceTier === t.name ? 'selected' : ''}>${t.name}</option>`).join('');
 
     Utils.openModal(existing ? 'Edit Customer' : 'Add New Customer', `
       <form id="cus-form" class="space-y-3 text-xs">
-        <div class="grid grid-cols-2 gap-2.5">
-          <div><label class="font-bold block mb-1">Customer Name</label><input name="name" value="${existing?.name || ''}" class="input-field" required /></div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div><label class="font-bold block mb-1">Customer Name *</label><input name="name" value="${existing?.name || ''}" class="input-field" required /></div>
           <div><label class="font-bold block mb-1">Phone</label><input name="phone" value="${existing?.phone || ''}" class="input-field" /></div>
         </div>
-        <div class="grid grid-cols-2 gap-2.5">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div><label class="font-bold block mb-1">Email</label><input name="email" type="email" value="${existing?.email || ''}" class="input-field" /></div>
           <div><label class="font-bold block mb-1">Price Tier</label><select name="priceTier" class="input-field">${tierOpts}</select></div>
         </div>
-        <div class="grid grid-cols-2 gap-2.5">
-          <div><label class="font-bold block mb-1">Credit Limit (0 = Unlimited)</label><input name="creditLimit" type="number" min="0" step="any" value="${existing?.creditLimit ?? 0}" class="input-field" /></div>
-          <div><label class="font-bold block mb-1">Address</label><input name="address" value="${existing?.address || ''}" class="input-field" /></div>
+        <div>
+          <label class="font-bold block mb-1">Credit Limit (0 = Unlimited)</label>
+          <input name="creditLimit" type="number" min="0" step="any" value="${existing?.creditLimit ?? 0}" class="input-field" />
         </div>
-        <div><label class="font-bold block mb-1">Note</label><input name="note" value="${existing?.note || ''}" class="input-field" /></div>
+        <div>
+          <label class="font-bold block mb-1">Full Address (Paragraph)</label>
+          <textarea name="address" rows="3" class="input-field" placeholder="No., Street, Township, City...">${existing?.address || ''}</textarea>
+        </div>
+        <div>
+          <label class="font-bold block mb-1">Note / Remarks</label>
+          <textarea name="note" rows="2" class="input-field" placeholder="Optional delivery or payment notes...">${existing?.note || ''}</textarea>
+        </div>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">Cancel</button>
           <button type="submit" class="btn-primary">Save Customer</button>
@@ -80,6 +94,7 @@ export async function renderCustomers(container) {
 
   const refresh = async () => {
     const [customers, sales] = await Promise.all([DB.getAll('customers'), DB.getAll('sales')]);
+    latestCustomers = customers;
 
     const dueByCus = {};
     sales.forEach(s => {
@@ -112,12 +127,12 @@ export async function renderCustomers(container) {
           const overLimit = limit > 0 && due > limit;
           return `
             <tr class="hover:bg-slate-50">
-              <td class="p-2.5"><div class="font-bold text-slate-800">${c.name}</div><div class="text-[10px] text-slate-400">${c.address || ''}</div></td>
+              <td class="p-2.5 max-w-xs"><div class="font-bold text-slate-800">${c.name}</div><div class="text-[11px] text-slate-500 whitespace-pre-line mt-0.5">${c.address || ''}</div></td>
               <td class="p-2.5"><div class="text-slate-700">${c.phone || '-'}</div><div class="text-[10px] text-slate-400">${c.email || ''}</div></td>
               <td class="p-2.5"><span class="badge bg-slate-100 text-slate-700">${c.priceTier || 'Standard'}</span></td>
               <td class="p-2.5 text-right font-semibold text-slate-700">${limit > 0 ? Utils.formatMoney(limit) : 'Unlimited'}</td>
               <td class="p-2.5 text-right font-bold ${overLimit ? 'text-rose-600' : due > 0 ? 'text-amber-600' : 'text-emerald-600'}">${Utils.formatMoney(due)}</td>
-              <td class="p-2.5 text-center space-x-2">
+              <td class="p-2.5 text-center space-x-2 whitespace-nowrap">
                 <button type="button" data-cus-edit="${c.id}" class="text-blue-600 hover:underline font-semibold">Edit</button>
                 <button type="button" data-cus-del="${c.id}" class="text-rose-600 hover:underline font-semibold">Delete</button>
               </td>
@@ -143,6 +158,24 @@ export async function renderCustomers(container) {
 
   document.getElementById('cus-search').oninput = (e) => { query = e.target.value; refresh(); };
   document.getElementById('cus-add-btn').onclick = () => openEditor(null);
+  document.getElementById('cus-exp-btn').onclick = () => ExcelTool.exportJSON(latestCustomers, `Customers_${Utils.today()}.xlsx`, 'Customers');
+  document.getElementById('cus-imp-file').onchange = (e) => ExcelTool.importFile(e.target.files[0], async (rows) => {
+    for (const r of rows) {
+      const name = String(r.Name || r.name || '').trim();
+      if (!name) continue;
+      await DB.save('customers', {
+        name,
+        phone: String(r.Phone || r.phone || '').trim(),
+        email: String(r.Email || r.email || '').trim(),
+        priceTier: String(r.PriceTier || r.priceTier || '').trim(),
+        creditLimit: Math.max(0, Number(r.CreditLimit || r.creditLimit || 0)),
+        address: String(r.Address || r.address || '').trim(),
+        note: String(r.Note || r.note || '').trim()
+      });
+    }
+    Utils.toast('Customers imported!');
+    refresh();
+  });
 
   await refresh();
 }
