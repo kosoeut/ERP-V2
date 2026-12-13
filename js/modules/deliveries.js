@@ -1,5 +1,6 @@
 import { DB } from '../core/db.js';
 import { FIFO } from '../core/fifo.js';
+import { BranchGuard } from '../core/branch-guard.js';
 import { i18n } from '../core/i18n.js';
 import { Utils } from '../core/utils.js';
 import { ExcelTool } from '../core/excel.js';
@@ -16,6 +17,27 @@ const STATUS_STYLE = {
   Delivered: 'bg-emerald-100 text-emerald-700',
   Failed: 'bg-rose-100 text-rose-700'
 };
+
+function runScan(onCode) {
+  try {
+    if (Scanner?.open) return Scanner.open(onCode);
+    if (Scanner?.scan) return Scanner.scan(onCode);
+    if (Scanner?.start) return Scanner.start(onCode);
+    Utils.toast('Scanner module not configured', 'error');
+  } catch (err) {
+    Utils.toast('Scanner error: ' + err.message, 'error');
+  }
+}
+
+function findProdByCode(products, code) {
+  const q = String(code || '').trim().toLowerCase();
+  if (!q) return null;
+  return products.find(p =>
+    String(p.barcode || '').trim().toLowerCase() === q ||
+    String(p.sku || '').trim().toLowerCase() === q ||
+    String(p.name || '').trim().toLowerCase() === q
+  ) || null;
+}
 
 function calcStatusFromItems(items = []) {
   const ordered = items.reduce((a, i) => a + Number(i.qty || 0), 0);
@@ -182,9 +204,13 @@ function buildManifestRows(items) {
 }
 
 export async function renderDeliveries(container) {
-  const [deliveries, sales, products, warehouses, settingsList] = await Promise.all([
-    DB.getAll('deliveries'), DB.getAll('sales'), DB.getAll('products'), DB.getAll('warehouses'), DB.getAll('settings')
+  const [allDeliveries, allSales, customers, products, allWarehouses, settingsList] = await Promise.all([
+    DB.getAll('deliveries'), DB.getAll('sales'), DB.getAll('customers'),
+    DB.getAll('products'), DB.getAll('warehouses'), DB.getAll('settings')
   ]);
+  const warehouses = BranchGuard.filterWarehouses ? BranchGuard.filterWarehouses(allWarehouses) : allWarehouses;
+  const sales = BranchGuard.filterRecords ? BranchGuard.filterRecords(allSales) : allSales;
+  const deliveries = BranchGuard.filterRecords ? BranchGuard.filterRecords(allDeliveries) : allDeliveries;
   const settings = settingsList[0] || {};
 
   const counts = {
@@ -311,6 +337,7 @@ export async function renderDeliveries(container) {
             <button id="insp-d-pod" class="btn-primary text-xs bg-emerald-600"><i class="fa-solid fa-signature"></i> E-Sign / POD</button>
             <button id="insp-d-wb" class="btn-primary text-xs bg-amber-500"><i class="fa-solid fa-barcode"></i> DHL Waybill</button>
             ${canMod() ? `<button id="insp-d-ed" class="btn-secondary text-xs"><i class="fa-solid fa-pen"></i> Edit</button>` : ''}
+            <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary text-xs">${i18n.t('cancel')}</button>
           </div>
         </div>
       </div>
@@ -391,12 +418,19 @@ export async function renderDeliveries(container) {
     const startDraw = (e) => { e.preventDefault(); drawing = true; hasDrawn = true; const p = getPos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); };
     const moveDraw = (e) => { if (!drawing) return; e.preventDefault(); const p = getPos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); };
     const stopDraw = () => { drawing = false; };
-    canvas.addEventListener('mousedown', startDraw); canvas.addEventListener('mousemove', moveDraw); window.addEventListener('mouseup', stopDraw);
-    canvas.addEventListener('touchstart', startDraw, { passive: false }); canvas.addEventListener('touchmove', moveDraw, { passive: false }); canvas.addEventListener('touchend', stopDraw);
+    canvas.addEventListener('mousedown', startDraw);
+    canvas.addEventListener('mousemove', moveDraw);
+    canvas.addEventListener('mouseup', stopDraw);
+    canvas.addEventListener('mouseleave', stopDraw);
+    canvas.addEventListener('touchstart', startDraw, { passive: false });
+    canvas.addEventListener('touchmove', moveDraw, { passive: false });
+    canvas.addEventListener('touchend', stopDraw);
 
     document.getElementById('btn-clr-sig').onclick = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); hasDrawn = false; d.signatureData = ''; };
     document.getElementById('pod-photo-file').onchange = async (e) => {
-      podPhotoData = await Utils.compressImage(e.target.files[0], 640, 0.72);
+      const file = e.target.files?.[0];
+      if (!file) return;
+      podPhotoData = await Utils.compressImage(file, 640, 0.72);
       document.getElementById('pod-img-prev').innerHTML = `<img src="${podPhotoData}" class="w-full h-full object-cover" />`;
     };
     document.getElementById('pod-photo-clr').onclick = () => { podPhotoData = ''; document.getElementById('pod-img-prev').innerHTML = '<i class="fa-solid fa-camera text-slate-300 text-2xl"></i>'; };
@@ -419,7 +453,7 @@ export async function renderDeliveries(container) {
   };
 
   const openDeliveryModal = (existing = null) => {
-    const defWh = warehouses[0]?.id || '';
+    const defWh = BranchGuard.getDefaultWarehouseId ? BranchGuard.getDefaultWarehouseId(allWarehouses) : (warehouses[0]?.id || '');
     const d = existing || {
       date: Utils.today(), trackingNo: 'AWB' + Date.now().toString().slice(-8),
       refDocNo: '', customerName: '', customerPhone: '', address: '', method: 'Company Delivery Van',
@@ -452,13 +486,17 @@ export async function renderDeliveries(container) {
         <div><label class="text-xs font-semibold">Delivery Address (Paragraph)</label><textarea id="dl-addr" rows="2" class="input-field">${d.address || ''}</textarea></div>
 
         <div class="border rounded-xl overflow-x-auto">
-          <div class="px-3 py-2 bg-slate-50 border-b flex justify-between items-center">
+          <div class="px-3 py-2 bg-slate-50 border-b flex flex-wrap justify-between items-center gap-2">
             <span class="text-xs font-bold text-slate-700"><i class="fa-solid fa-boxes-stacked mr-1 text-blue-600"></i> Dispatch Items (Updates Linked Sales Order Delivered Qty)</span>
-            ${!existing ? `<button type="button" id="dl-add-item" class="btn-secondary text-[11px] py-1 px-2">+ Add Item</button>` : ''}
+            ${!existing ? `
+              <div class="flex gap-1.5">
+                <button type="button" id="dl-scan-item" class="btn-secondary text-[11px] py-1 px-2 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode mr-1"></i>Scan Product</button>
+                <button type="button" id="dl-add-item" class="btn-secondary text-[11px] py-1 px-2">+ Add Item</button>
+              </div>` : ''}
           </div>
           <table class="w-full text-xs text-left">
             <thead class="bg-slate-50/60 border-b text-slate-600">
-              <tr><th class="p-2">Product</th><th class="p-2">Pickup WH</th><th class="p-2 text-right">SO Left</th><th class="p-2 text-center w-28">Deliver Qty</th><th class="p-2 w-8"></th></tr>
+              <tr><th class="p-2 min-w-[200px]">Product</th><th class="p-2">Pickup WH</th><th class="p-2 text-right">SO Left</th><th class="p-2 text-center w-28">Deliver Qty</th><th class="p-2 w-8"></th></tr>
             </thead>
             <tbody id="dl-items-body" class="divide-y"></tbody>
           </table>
@@ -478,17 +516,26 @@ export async function renderDeliveries(container) {
         </div>
       </form>`, 'xl');
 
+    const syncPieces = () => {
+      const tot = manifestLines.reduce((a, x) => a + Number(x.qty || 0), 0);
+      if (tot > 0) document.getElementById('dl-pcs').value = tot;
+    };
+
     const renderManifestEditor = () => {
       const tbody = document.getElementById('dl-items-body');
+      const isLinkedSO = !!document.getElementById('dl-ref').value;
       if (!manifestLines.length) {
-        tbody.innerHTML = `<tr><td colspan="5" class="p-3 text-center text-slate-400">Select a Reference Sales Order to auto-load remaining items, or click "+ Add Item".</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" class="p-3 text-center text-slate-400">Select a Reference Sales Order to auto-load remaining items, or click "+ Add Item" / "Scan Product".</td></tr>`;
         return;
       }
       tbody.innerHTML = manifestLines.map((it, idx) => {
         const prod = products.find(p => p.id === it.productId);
         const maxRem = it.maxRem !== undefined ? Number(it.maxRem) : '';
+        const prodCell = (!existing && !isLinkedSO)
+          ? `<select data-dlprod="${idx}" class="input-field text-xs py-1">${products.map(p => `<option value="${p.id}" ${p.id === it.productId ? 'selected' : ''}>${p.name} (${p.sku})</option>`).join('')}</select>`
+          : `<span class="font-semibold">${it.name || prod?.name || ''}</span>`;
         return `<tr>
-          <td class="p-1.5 font-semibold">${it.name || prod?.name || ''}</td>
+          <td class="p-1.5">${prodCell}</td>
           <td class="p-1.5">
             <select data-dlwh="${idx}" class="input-field text-xs py-1" ${existing ? 'disabled' : ''}>
               ${warehouses.map(w => `<option value="${w.id}" ${w.id === it.warehouseId ? 'selected' : ''}>${w.code || w.name} (Stk: ${Number(prod?.stock?.[w.id] || 0)})</option>`).join('')}
@@ -500,6 +547,15 @@ export async function renderDeliveries(container) {
         </tr>`;
       }).join('');
 
+      tbody.querySelectorAll('[data-dlprod]').forEach(el => el.onchange = () => {
+        const idx = Number(el.dataset.dlprod);
+        const p = products.find(x => x.id === el.value);
+        if (!p) return;
+        manifestLines[idx].productId = p.id;
+        manifestLines[idx].name = p.name;
+        manifestLines[idx].cost = Number(p.cost || 0);
+        renderManifestEditor();
+      });
       tbody.querySelectorAll('[data-dlwh]').forEach(el => el.onchange = () => {
         const idx = Number(el.dataset.dlwh);
         manifestLines[idx].warehouseId = el.value;
@@ -508,12 +564,12 @@ export async function renderDeliveries(container) {
       tbody.querySelectorAll('[data-dlq]').forEach(el => el.oninput = () => {
         const idx = Number(el.dataset.dlq);
         manifestLines[idx].qty = Math.max(0, Number(el.value) || 0);
-        const tot = manifestLines.reduce((a, x) => a + Number(x.qty || 0), 0);
-        if (tot > 0) document.getElementById('dl-pcs').value = tot;
+        syncPieces();
       });
       tbody.querySelectorAll('[data-dlrm]').forEach(el => el.onclick = () => {
         manifestLines.splice(Number(el.dataset.dlrm), 1);
         renderManifestEditor();
+        syncPieces();
       });
     };
 
@@ -521,8 +577,10 @@ export async function renderDeliveries(container) {
       if (existing) { renderManifestEditor(); return; }
       const s = sales.find(x => x.invoiceNo === document.getElementById('dl-ref').value);
       if (!s) { manifestLines = []; renderManifestEditor(); return; }
+      const cust = customers.find(c => c.id === s.customerId || c.name === s.customerName);
       document.getElementById('dl-cname').value = s.customerName || '';
-      document.getElementById('dl-addr').value = s.deliveryAddress || '';
+      document.getElementById('dl-cph').value = cust?.phone || '';
+      document.getElementById('dl-addr').value = s.deliveryAddress || cust?.address || '';
       document.getElementById('dl-fee').value = s.deliveryFee || 0;
       manifestLines = (s.items || []).map((it, idx) => {
         const ord = Number(it.qty || 0);
@@ -534,8 +592,7 @@ export async function renderDeliveries(container) {
           maxRem: rem, qty: rem, cost: Number(it.cost || 0)
         };
       }).filter(x => x.maxRem > 0);
-      const tot = manifestLines.reduce((a, x) => a + x.qty, 0);
-      if (tot > 0) document.getElementById('dl-pcs').value = tot;
+      syncPieces();
       renderManifestEditor();
     };
 
@@ -545,10 +602,37 @@ export async function renderDeliveries(container) {
       addBtn.onclick = () => {
         if (!products.length) return Utils.toast('Add products first', 'error');
         const p = products[0];
-        manifestLines.push({ productId: p.id, name: p.name, warehouseId: defWh, warehouseName: warehouses[0]?.name || defWh, qty: 1, cost: Number(p.cost || 0) });
+        manifestLines.push({ productId: p.id, name: p.name, warehouseId: defWh, warehouseName: warehouses.find(w => w.id === defWh)?.name || defWh, qty: 1, cost: Number(p.cost || 0) });
         renderManifestEditor();
+        syncPieces();
       };
     }
+
+    const scanBtn = document.getElementById('dl-scan-item');
+    if (scanBtn) {
+      scanBtn.onclick = () => runScan((code) => {
+        const hit = findProdByCode(products, code);
+        if (!hit) return Utils.toast(`Product not found for code: ${code}`, 'error');
+        const isLinkedSO = !!document.getElementById('dl-ref').value;
+        const ex = manifestLines.find(l => l.productId === hit.id);
+
+        if (isLinkedSO) {
+          if (!ex) return Utils.toast(`${hit.name} is not in this Sales Order's remaining items`, 'error');
+          const max = Number(ex.maxRem ?? ex.qty);
+          ex.qty = Math.min(max, Number(ex.qty || 0) + 1);
+          Utils.toast(`${hit.name}: Deliver Qty = ${ex.qty} / ${max}`);
+        } else if (ex) {
+          ex.qty = Number(ex.qty || 0) + 1;
+          Utils.toast(`+1 Qty: ${hit.name} (Total: ${ex.qty})`);
+        } else {
+          manifestLines.push({ productId: hit.id, name: hit.name, warehouseId: defWh, warehouseName: warehouses.find(w => w.id === defWh)?.name || defWh, qty: 1, cost: Number(hit.cost || 0) });
+          Utils.toast(`Added: ${hit.name}`);
+        }
+        renderManifestEditor();
+        syncPieces();
+      });
+    }
+
     loadFromRefSale();
 
     document.getElementById('f-del').onsubmit = async (e) => {
@@ -582,6 +666,7 @@ export async function renderDeliveries(container) {
             }
             const prod = freshProds.find(p => p.id === it.productId);
             const whId = it.warehouseId || defWh;
+            BranchGuard.assertWarehouseAccess?.(whId);
             if (Number(prod?.stock?.[whId] || 0) < dq) {
               return Utils.toast(`Insufficient stock of ${it.name} in selected warehouse!`, 'error');
             }
@@ -620,6 +705,7 @@ export async function renderDeliveries(container) {
           codAmount: existing?.codAmount ?? Number(sale?.dueAmount || 0),
           notes: document.getElementById('dl-note').value.trim(),
           items: finalItems, fifoCogs: batchCogs, fifoBreakdown: batchBreakdown,
+          warehouseId: finalItems[0]?.warehouseId || d.warehouseId || defWh,
           isCrossLocation: existing ? existing.isCrossLocation : (new Set(finalItems.map(x => x.warehouseId)).size > 1)
         });
 
@@ -684,13 +770,14 @@ export async function renderDeliveries(container) {
     tbody.querySelectorAll('[data-wb-d]').forEach(b => b.onclick = () => Utils.printDHLWaybill(deliveries.find(x => x.id === b.dataset.wbD), settings));
     tbody.querySelectorAll('[data-ed-d]').forEach(b => b.onclick = () => openDeliveryModal(deliveries.find(x => x.id === b.dataset.edD)));
     tbody.querySelectorAll('[data-dl-d]').forEach(b => b.onclick = () => handleDelete(deliveries.find(x => x.id === b.dataset.dlD)));
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('del-flt').onchange = draw;
   document.getElementById('del-q').oninput = draw;
   document.getElementById('btn-new-del').onclick = () => openDeliveryModal();
   document.getElementById('btn-scan-wb').onclick = () => {
-    Scanner.open((code) => {
+    runScan((code) => {
       const hit = deliveries.find(d => (d.trackingNo || '').toLowerCase() === code.toLowerCase() || d.deliveryNo.toLowerCase() === code.toLowerCase() || (d.refDocNo || '').toLowerCase() === code.toLowerCase());
       if (hit) openDeliveryInspector(hit);
       else Utils.toast(`Waybill "${code}" not found`, 'error');
