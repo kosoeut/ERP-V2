@@ -14,6 +14,87 @@ const canMod = () => window.ERP?.canEditDelete ? window.ERP.canEditDelete() : tr
 const canCost = () => window.ERP?.canViewCost ? window.ERP.canViewCost() : false;
 const canMargin = () => window.ERP?.canViewMargin ? window.ERP.canViewMargin() : false;
 
+function runScan(onCode) {
+  try {
+    if (Scanner?.open) return Scanner.open(onCode);
+    if (Scanner?.scan) return Scanner.scan(onCode);
+    if (Scanner?.start) return Scanner.start(onCode);
+    Utils.toast('Scanner module not configured', 'error');
+  } catch (err) {
+    Utils.toast('Scanner error: ' + err.message, 'error');
+  }
+}
+
+function findProdByCode(products, code) {
+  const q = String(code || '').trim().toLowerCase();
+  if (!q) return null;
+  return products.find(p =>
+    String(p.barcode || '').trim().toLowerCase() === q ||
+    String(p.sku || '').trim().toLowerCase() === q ||
+    String(p.name || '').trim().toLowerCase() === q
+  ) || null;
+}
+
+function resolveCustomerTier(customer, tiers = []) {
+  if (!customer) return { id: 'ct_reg', name: 'Regular', discountPct: 0 };
+  const byId = customer.tierId && tiers.find(x => x.id === customer.tierId);
+  if (byId) return byId;
+  const byName = customer.priceTier && tiers.find(x => String(x.name || '').toLowerCase() === String(customer.priceTier).toLowerCase());
+  if (byName) return byName;
+  return { id: 'ct_reg', name: customer.priceTier || 'Regular', discountPct: 0 };
+}
+
+// Safe CreditGuard wrapper compatible with both v2.0 credit.js method names
+async function getSafeCreditSummary(customerId, excludeSaleId = null) {
+  if (!customerId) return { hasLimit: false, creditLimit: 0, currentDue: 0, available: Infinity };
+  if (typeof CreditGuard?.getCustomerSummary === 'function') {
+    return CreditGuard.getCustomerSummary(customerId, excludeSaleId);
+  }
+  const [customers, allSales] = await Promise.all([DB.getAll('customers'), DB.getAll('sales')]);
+  const customer = customers.find(c => String(c.id) === String(customerId));
+  const filteredSales = excludeSaleId ? allSales.filter(s => s.id !== excludeSaleId) : allSales;
+  const creditLimit = Number(customer?.creditLimit || 0);
+  const currentDue = typeof CreditGuard?.getCustomerDue === 'function'
+    ? CreditGuard.getCustomerDue(customer, filteredSales)
+    : filteredSales.filter(s => s.customerId === customerId).reduce((a, s) => a + Math.max(0, Number(s.dueAmount || 0)), 0);
+  const hasLimit = creditLimit > 0;
+  return {
+    hasLimit,
+    creditLimit,
+    currentDue,
+    available: hasLimit ? Math.max(0, creditLimit - currentDue) : Infinity
+  };
+}
+
+async function checkSafeCreditOrder({ customerId, newDueAmount = 0, excludeSaleId = null }) {
+  if (typeof CreditGuard?.checkOrder === 'function') {
+    return CreditGuard.checkOrder({ customerId, newDueAmount, excludeSaleId });
+  }
+  const info = await getSafeCreditSummary(customerId, excludeSaleId);
+  const projectedDue = info.currentDue + Math.max(0, Number(newDueAmount || 0));
+  const exceededBy = info.hasLimit ? Math.max(0, projectedDue - info.creditLimit) : 0;
+  const emp = window.ERP?.currentEmployee;
+  const isAdmin = !emp || (emp.permissions || []).includes('all');
+  return {
+    allowed: !info.hasLimit || projectedDue <= info.creditLimit,
+    hasLimit: info.hasLimit,
+    creditLimit: info.creditLimit,
+    currentDue: info.currentDue,
+    projectedDue,
+    exceededBy,
+    isAdmin
+  };
+}
+
+function sendTelegramSaleSafe(record) {
+  try {
+    const fn = TelegramAlert?.notifyOrderCreated || TelegramAlert?.notifySale;
+    if (typeof fn === 'function') {
+      Promise.resolve(fn.call(TelegramAlert, record)).catch(() => {});
+    }
+  } catch (_) {}
+}
+
 const getTierUnitPrice = (prod, tierId) => {
   const custom = Number(prod?.tierPrices?.[tierId]);
   return custom > 0 ? { price: custom, isCustom: true } : { price: Number(prod?.price || 0), isCustom: false };
@@ -271,10 +352,11 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
     document.getElementById('insp-so-del').onclick = () => {
       Utils.openModal(`Partial Delivery Dispatch — ${s.invoiceNo}`, `
         <form id="f-so-pdel" class="space-y-3" novalidate>
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
             <div><label class="text-xs font-semibold">Dispatch Date</label><input id="pd-date" type="date" class="input-field text-xs" value="${Utils.today()}"></div>
             <div><label class="text-xs font-semibold">Driver / Courier</label><input id="pd-drv" class="input-field text-xs"></div>
             <div><label class="text-xs font-semibold">Delivery Option</label><input id="pd-meth" class="input-field text-xs" value="${s.deliveryMethod || 'Company Delivery Van'}"></div>
+            <div><button type="button" id="pd-scan-btn" class="btn-secondary text-xs w-full justify-center text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode mr-1"></i> Scan to Deliver (+1)</button></div>
           </div>
           <div class="border rounded-xl overflow-x-auto">
             <table class="w-full text-xs text-left">
@@ -291,6 +373,21 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
           <div><label class="text-xs font-semibold">Dispatch Notes</label><textarea id="pd-note" rows="2" class="input-field text-xs"></textarea></div>
           <div class="flex justify-end gap-2 pt-2 border-t"><button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button><button type="submit" class="btn-primary">Confirm Dispatch &amp; Waybill</button></div>
         </form>`, 'lg');
+
+      document.getElementById('pd-scan-btn').onclick = () => runScan((code) => {
+        const hit = findProdByCode(products, code);
+        const matchIdx = f.normalized.findIndex(it =>
+          (hit && it.productId === hit.id) ||
+          String(it.name || '').toLowerCase() === String(code || '').trim().toLowerCase()
+        );
+        if (matchIdx < 0) return Utils.toast(`Item not in this Sales Order: ${code}`, 'error');
+        const inp = document.querySelector(`[data-pdq="${matchIdx}"]`);
+        if (!inp || inp.disabled) return Utils.toast(`${f.normalized[matchIdx].name} is already fully delivered`, 'info');
+        const max = Number(inp.max || 0);
+        const next = Math.min(max, Number(inp.value || 0) + 1);
+        inp.value = next;
+        Utils.toast(`${f.normalized[matchIdx].name}: Deliver Now = ${next} / ${max}`);
+      });
 
       document.getElementById('f-so-pdel').onsubmit = async (e) => {
         e.preventDefault();
@@ -342,7 +439,7 @@ async function openSalesInspector(saleId, settings, onEdit, onRefresh) {
 }
 
 /* =========================================================
-   1. PROFESSIONAL SALES ORDERS (v2.0: CREDIT + BRANCH + TG)
+1. PROFESSIONAL SALES ORDERS (v2.0: CREDIT + BRANCH + TG + SCAN)
    ========================================================= */
 export async function renderSales(container) {
   const [allSales, customers, tiers, products, allWarehouses, promos, taxTiers, payTerms, payMethods, settingsList] = await Promise.all([
@@ -408,8 +505,8 @@ export async function renderSales(container) {
         <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5">
           <div><label class="text-[11px] font-semibold">Order Date</label><input id="so-date" type="date" class="input-field text-xs" value="${so.date}"></div>
           <div><label class="text-[11px] font-semibold">Customer</label><select id="so-cust" class="input-field text-xs">${customers.map(c => {
-            const t = tiers.find(x => x.id === c.tierId) || { id: 'ct_reg', name: 'Regular', discountPct: 0 };
-            return `<option value="${c.id}" data-tier="${t.id}" data-disc="${t.discountPct}" data-addr="${(c.address || '').replace(/"/g, '&quot;')}" ${c.id === so.customerId ? 'selected' : ''}>${c.name} [${t.name}]</option>`;
+            const t = resolveCustomerTier(c, tiers);
+            return `<option value="${c.id}" data-tier="${t.id}" data-disc="${t.discountPct || 0}" data-addr="${(c.address || '').replace(/"/g, '&quot;')}" ${c.id === so.customerId ? 'selected' : ''}>${c.name} [${t.name}]</option>`;
           }).join('')}</select></div>
           <div><label class="text-[11px] font-semibold">Tax Tier</label><select id="so-tax" class="input-field text-xs">${taxTiers.map(t => `<option value="${t.id}" data-rate="${t.rate}" ${t.id === so.taxTierId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
           <div><label class="text-[11px] font-semibold">Payment Term</label><select id="so-term" class="input-field text-xs">${payTerms.map(t => `<option value="${t.id}" data-days="${t.days}" ${t.id === so.paymentTermId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
@@ -425,7 +522,7 @@ export async function renderSales(container) {
             </select>
           </div>
           <div class="flex gap-1.5">
-            <button type="button" id="so-scan-add" class="btn-secondary text-xs py-1"><i class="fa-solid fa-barcode text-blue-600"></i> Scan</button>
+            <button type="button" id="so-scan-add" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan</button>
             <button type="button" id="so-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
           </div>
         </div>
@@ -465,11 +562,15 @@ export async function renderSales(container) {
       const custId = document.getElementById('so-cust').value;
       const box = document.getElementById('so-credit-banner');
       if (!custId || !box) return;
-      const info = await CreditGuard.getCustomerSummary(custId, existing?.id || null);
-      if (!info.hasLimit) { box.classList.add('hidden'); return; }
-      const cls = info.available <= 0 ? 'bg-rose-50 border-rose-300 text-rose-700' : 'bg-amber-50 border-amber-200 text-amber-800';
-      box.className = `p-2 rounded-lg text-xs font-semibold border flex justify-between ${cls}`;
-      box.innerHTML = `<span><i class="fa-solid fa-shield-halved mr-1"></i>Credit Limit: ${Utils.formatMoney(info.creditLimit)} | Current A/R: ${Utils.formatMoney(info.currentDue)}</span><span>Available Credit: ${Utils.formatMoney(info.available)}</span>`;
+      try {
+        const info = await getSafeCreditSummary(custId, existing?.id || null);
+        if (!info.hasLimit) { box.classList.add('hidden'); return; }
+        const cls = info.available <= 0 ? 'bg-rose-50 border-rose-300 text-rose-700' : 'bg-amber-50 border-amber-200 text-amber-800';
+        box.className = `p-2 rounded-lg text-xs font-semibold border flex justify-between ${cls}`;
+        box.innerHTML = `<span><i class="fa-solid fa-shield-halved mr-1"></i>Credit Limit: ${Utils.formatMoney(info.creditLimit)} | Current A/R: ${Utils.formatMoney(info.currentDue)}</span><span>Available Credit: ${Utils.formatMoney(info.available)}</span>`;
+      } catch (_) {
+        box.classList.add('hidden');
+      }
     };
 
     const getAvail = (prodId, whId) => {
@@ -547,7 +648,7 @@ export async function renderSales(container) {
     const renderLines = (syncTierPrices = false) => {
       const tierId = document.getElementById('so-cust').selectedOptions[0]?.dataset.tier;
       const tbody = document.getElementById('so-lines-body');
-      tbody.innerHTML = !lines.length ? `<tr><td colspan="8" class="p-4 text-center text-slate-400">Click "+ Add Item".</td></tr>` :
+      tbody.innerHTML = !lines.length ? `<tr><td colspan="8" class="p-4 text-center text-slate-400">Click "+ Add Item" or "Scan".</td></tr>` :
         lines.map((l, idx) => {
           const prod = products.find(p => p.id === l.productId);
           const tp = getTierUnitPrice(prod, tierId);
@@ -625,12 +726,22 @@ export async function renderSales(container) {
       lines.push({ productId: p.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: document.getElementById('so-fulfill-mode').value === 'PENDING' ? 0 : 1, discVal: 0, discType: 'amt' });
       renderLines(true);
     };
-    document.getElementById('so-scan-add').onclick = () => Scanner.open((code) => {
-      const m = products.find(p => (p.barcode || '') === code || p.sku.toLowerCase() === code.toLowerCase());
+    document.getElementById('so-scan-add').onclick = () => runScan((code) => {
+      const m = findProdByCode(products, code);
       if (!m) return Utils.toast(`Barcode "${code}" not found`, 'error');
-      const bestWh = warehouses.find(w => Number(m.stock?.[w.id] || 0) > 0) || warehouses[0];
-      lines.push({ productId: m.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: document.getElementById('so-fulfill-mode').value === 'PENDING' ? 0 : 1, discVal: 0, discType: 'amt' });
-      renderLines(true);
+      const mode = document.getElementById('so-fulfill-mode').value;
+      const existingLine = lines.find(l => l.productId === m.id);
+      if (existingLine) {
+        existingLine.qty = Number(existingLine.qty || 0) + 1;
+        if (mode !== 'PENDING') existingLine.deliverNowQty = Math.min(existingLine.qty, Number(existingLine.deliverNowQty || 0) + 1);
+        Utils.toast(`+1 Qty: ${m.name} (Total: ${existingLine.qty})`);
+        renderLines(false);
+      } else {
+        const bestWh = warehouses.find(w => Number(m.stock?.[w.id] || 0) > 0) || warehouses[0];
+        lines.push({ productId: m.id, warehouseId: bestWh?.id || defWh, qty: 1, deliverNowQty: mode === 'PENDING' ? 0 : 1, discVal: 0, discType: 'amt' });
+        Utils.toast(`Added: ${m.name}`);
+        renderLines(true);
+      }
     });
 
     document.getElementById('f-so').onsubmit = async (e) => {
@@ -650,9 +761,9 @@ export async function renderSales(container) {
         const dueAmount = Math.max(0, totals.grandTotal - paidAmount);
         const paymentStatus = dueAmount <= 0 ? 'Paid' : (paidAmount > 0 ? 'Partial' : 'Unpaid');
 
-        // v2.0 Credit Limit Guard
+        // v2.0 Credit Limit Guard (safe wrapper)
         if (dueAmount > 0 && cust?.id) {
-          const chk = await CreditGuard.checkOrder({ customerId: cust.id, newDueAmount: dueAmount, excludeSaleId: existing?.id || null });
+          const chk = await checkSafeCreditOrder({ customerId: cust.id, newDueAmount: dueAmount, excludeSaleId: existing?.id || null });
           if (!chk.allowed) {
             const msg = `Credit Limit Exceeded for ${cust.name}!\nLimit: ${Utils.formatMoney(chk.creditLimit)}\nCurrent A/R: ${Utils.formatMoney(chk.currentDue)}\nProjected Due: ${Utils.formatMoney(chk.projectedDue)} (+${Utils.formatMoney(chk.exceededBy)} over)`;
             if (!chk.isAdmin) return Utils.toast(`Blocked: Credit Limit exceeded by ${Utils.formatMoney(chk.exceededBy)}!`, 'error');
@@ -712,7 +823,7 @@ export async function renderSales(container) {
           });
         }
         await Audit.log(existing ? 'SALE_EDITED' : 'SALE_CREATED', 'sales', `${invoiceNo} (${fStats.status} ${fStats.delivered}/${fStats.ordered})`);
-        if (!existing) TelegramAlert.notifyOrderCreated(record);
+        if (!existing) sendTelegramSaleSafe(record);
         Utils.closeModal(); Utils.toast(`Sales Order ${invoiceNo} saved!`); renderSales(container);
       } catch (err) {
         btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-check"></i> Save Sales Order`;
@@ -735,7 +846,7 @@ export async function renderSales(container) {
           <td class="p-3"><div class="font-semibold">${s.customerName}</div><div class="text-[11px] text-slate-400">${f.totalLines} item(s)</div></td>
           <td class="p-3"><div class="flex items-center gap-1.5"><span class="badge ${dBadge}">${f.status}</span><span class="text-[11px] font-bold">${f.delivered}/${f.ordered}</span>${f.remaining > 0 ? `<span class="text-[10px] font-bold text-rose-600">(${f.remaining} left)</span>` : ''}</div><div class="w-28 h-1.5 bg-slate-200 rounded-full overflow-hidden mt-1"><div class="h-full ${barCls}" style="width:${f.pct}%"></div></div></td>
           <td class="p-3"><span class="badge ${Number(s.dueAmount) > 0 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}">${s.paymentStatus || 'Paid'} ${Number(s.dueAmount) > 0 ? `(Due: ${Utils.formatMoney(s.dueAmount)})` : ''}</span></td>
-          <td class="p-3 text-right font-bold text-blue-600 text-sm">${Utils.formatMoney(s.grandTotal)}</td>
+          <td class="p-3 text-right font-bold text-blue-600 text-sm" data-sort="${s.grandTotal || 0}">${Utils.formatMoney(s.grandTotal)}</td>
           <td class="p-3 text-right whitespace-nowrap space-x-1"><button data-pr-so="${s.id}" class="btn-secondary text-[11px] py-1 px-2"><i class="fa-solid fa-print"></i></button>${canMod() ? `<button data-ed-so="${s.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-so="${s.id}" class="text-rose-600 px-1">Delete</button>` : ''}</td>
         </tr>`;
       }).join('');
@@ -751,6 +862,7 @@ export async function renderSales(container) {
       for (const dl of dels.filter(x => x.refDocNo === s.invoiceNo)) await DB.remove('deliveries', dl.id);
       await DB.remove('sales', s.id); Utils.toast('Sales Order deleted!'); renderSales(container);
     });
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('so-search').oninput = drawTable;
@@ -790,11 +902,12 @@ export function printSalesInvoice(sale, settings) {
 }
 
 /* =========================================================
-   2. QUOTATIONS & 3. SALES RETURNS
+2. QUOTATIONS (+ SCAN BUTTON) & 3. SALES RETURNS
    ========================================================= */
 export async function renderQuotations(container) {
-  const [quotations, products, customers, allWarehouses, taxTiers, settingsList] = await Promise.all([
-    DB.getAll('quotations'), DB.getAll('products'), DB.getAll('customers'), DB.getAll('warehouses'), DB.getAll('taxTiers'), DB.getAll('settings')
+  const [quotations, products, customers, tiers, allWarehouses, taxTiers, settingsList] = await Promise.all([
+    DB.getAll('quotations'), DB.getAll('products'), DB.getAll('customers'), DB.getAll('customerTiers'),
+    DB.getAll('warehouses'), DB.getAll('taxTiers'), DB.getAll('settings')
   ]);
   const warehouses = BranchGuard.filterWarehouses(allWarehouses);
   const settings = settingsList[0] || {};
@@ -813,10 +926,19 @@ export async function renderQuotations(container) {
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
           <div><label class="text-[11px] font-semibold">Date</label><input id="qt-d" type="date" class="input-field text-xs" value="${q.date}"></div>
           <div><label class="text-[11px] font-semibold">Valid Until</label><input id="qt-v" type="date" class="input-field text-xs" value="${q.validUntil}"></div>
-          <div><label class="text-[11px] font-semibold">Customer</label><select id="qt-c" class="input-field text-xs">${customers.map(c => `<option value="${c.id}" data-tier="${c.tierId}" ${c.id === q.customerId ? 'selected' : ''}>${c.name}</option>`).join('')}</select></div>
+          <div><label class="text-[11px] font-semibold">Customer</label><select id="qt-c" class="input-field text-xs">${customers.map(c => {
+            const t = resolveCustomerTier(c, tiers);
+            return `<option value="${c.id}" data-tier="${t.id}" ${c.id === q.customerId ? 'selected' : ''}>${c.name}</option>`;
+          }).join('')}</select></div>
           <div><label class="text-[11px] font-semibold">Tax Tier</label><select id="qt-tx" class="input-field text-xs">${taxTiers.map(t => `<option value="${t.id}" data-rate="${t.rate}" ${t.id === q.taxTierId ? 'selected' : ''}>${t.name}</option>`).join('')}</select></div>
         </div>
-        <div class="flex justify-between items-center pt-2 border-t"><span class="text-xs font-bold text-slate-700">Quoted Line Items</span><button type="button" id="qt-add" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button></div>
+        <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t">
+          <span class="text-xs font-bold text-slate-700">Quoted Line Items</span>
+          <div class="flex gap-1.5">
+            <button type="button" id="qt-scan" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan</button>
+            <button type="button" id="qt-add" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
+          </div>
+        </div>
         <div class="border rounded-xl overflow-x-auto max-h-72"><table class="w-full text-xs text-left"><thead class="bg-slate-50 border-b text-slate-600"><tr><th class="p-2">Product</th><th class="p-2 text-center">Qty</th><th class="p-2 text-right">Price</th><th class="p-2">Line Disc</th><th class="p-2 text-right">Net</th><th class="p-2 w-8"></th></tr></thead><tbody id="qt-lines" class="divide-y"></tbody></table></div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t items-start">
           <div class="space-y-2.5">
@@ -848,7 +970,7 @@ export async function renderQuotations(container) {
     const renderQtLines = () => {
       const tierId = document.getElementById('qt-c').selectedOptions[0]?.dataset.tier;
       const tbody = document.getElementById('qt-lines');
-      tbody.innerHTML = !lines.length ? `<tr><td colspan="6" class="p-4 text-center text-slate-400">Click "+ Add Item".</td></tr>` :
+      tbody.innerHTML = !lines.length ? `<tr><td colspan="6" class="p-4 text-center text-slate-400">Click "+ Add Item" or "Scan".</td></tr>` :
         lines.map((l, idx) => {
           const prod = products.find(p => p.id === l.productId);
           return `<tr class="align-top"><td class="p-1.5"><select data-qp="${idx}" class="input-field line-prod-select text-xs py-1">${products.map(p => `<option value="${p.id}" ${p.id === l.productId ? 'selected' : ''}>${p.type === 'bom' ? '[BOM] ' : ''}${p.name} (${p.sku})</option>`).join('')}</select>${buildBomPreviewBox(prod, l.qty, idx, 'qt', products, warehouses)}</td><td class="p-1.5"><input type="number" min="1" step="any" data-qq="${idx}" class="input-field line-qty-input text-xs py-1" value="${l.qty}"></td><td class="p-1.5"><input type="number" min="0" step="any" data-qpr="${idx}" class="input-field line-price-input text-xs py-1" value="${l.price}"></td><td class="p-1.5"><div class="disc-combo"><input type="number" min="0" step="any" data-qdv="${idx}" class="input-field text-xs py-1" value="${l.discVal || 0}"><select data-qdt="${idx}" class="input-field text-xs py-1"><option value="amt" ${l.discType !== 'pct' ? 'selected' : ''}>Amt</option><option value="pct" ${l.discType === 'pct' ? 'selected' : ''}>%</option></select></div></td><td class="p-1.5 text-right font-bold pt-2.5" id="qt-lt-${idx}">0</td><td class="p-1.5 text-center pt-2"><button type="button" data-qrm="${idx}" class="text-rose-500 p-1"><i class="fa-solid fa-trash"></i></button></td></tr>`;
@@ -872,6 +994,20 @@ export async function renderQuotations(container) {
     document.getElementById('qt-vdt').onchange = updateQtTotalsOnly;
     document.getElementById('qt-tx').onchange = updateQtTotalsOnly;
     document.getElementById('qt-add').onclick = () => { if (products[0]) { lines.push({ productId: products[0].id, qty: 1, price: products[0].price, cost: products[0].cost || 0, discVal: 0, discType: 'amt' }); renderQtLines(); } };
+    document.getElementById('qt-scan').onclick = () => runScan((code) => {
+      const m = findProdByCode(products, code);
+      if (!m) return Utils.toast(`Barcode "${code}" not found`, 'error');
+      const existingLine = lines.find(l => l.productId === m.id);
+      if (existingLine) {
+        existingLine.qty = Number(existingLine.qty || 0) + 1;
+        Utils.toast(`+1 Qty: ${m.name} (Total: ${existingLine.qty})`);
+      } else {
+        const tierId = document.getElementById('qt-c').selectedOptions[0]?.dataset.tier;
+        lines.push({ productId: m.id, qty: 1, price: getTierUnitPrice(m, tierId).price, cost: m.cost || 0, discVal: 0, discType: 'amt' });
+        Utils.toast(`Added: ${m.name}`);
+      }
+      renderQtLines();
+    });
     document.getElementById('f-qt').onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -894,7 +1030,7 @@ export async function renderQuotations(container) {
     const list = quotations.filter(q => !qStr || `${q.quoteNo} ${q.customerName}`.toLowerCase().includes(qStr)).slice().reverse();
     const tbody = document.getElementById('qt-tbody');
     tbody.innerHTML = !list.length ? `<tr><td colspan="7" class="p-8 text-center text-slate-400">No quotations found.</td></tr>` :
-      list.map(q => `<tr class="clickable-row"><td class="p-3 font-mono font-bold">${q.quoteNo}</td><td class="p-3">${q.date} → ${q.validUntil}</td><td class="p-3 font-semibold">${q.customerName}</td>${canMargin() ? `<td class="p-3 text-right font-bold text-emerald-700">${q.marginPct || 0}%</td>` : ''}<td class="p-3 text-right font-bold text-blue-600">${Utils.formatMoney(q.grandTotal)}</td><td class="p-3"><span class="badge ${q.status === 'Converted' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}">${q.status}</span></td><td class="p-3 text-right whitespace-nowrap space-x-1">${q.status !== 'Converted' ? `<button data-cv-qt="${q.id}" class="px-2 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold">To SO</button>` : ''}<button data-pr-qt="${q.id}" class="btn-secondary text-[11px] py-1 px-2"><i class="fa-solid fa-print"></i></button>${canMod() ? `<button data-ed-qt="${q.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-qt="${q.id}" class="text-rose-600 px-1">Delete</button>` : ''}</td></tr>`).join('');
+      list.map(q => `<tr class="clickable-row"><td class="p-3 font-mono font-bold">${q.quoteNo}</td><td class="p-3">${q.date} → ${q.validUntil}</td><td class="p-3 font-semibold">${q.customerName}</td>${canMargin() ? `<td class="p-3 text-right font-bold text-emerald-700" data-sort="${q.marginPct || 0}">${q.marginPct || 0}%</td>` : ''}<td class="p-3 text-right font-bold text-blue-600" data-sort="${q.grandTotal || 0}">${Utils.formatMoney(q.grandTotal)}</td><td class="p-3"><span class="badge ${q.status === 'Converted' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}">${q.status}</span></td><td class="p-3 text-right whitespace-nowrap space-x-1">${q.status !== 'Converted' ? `<button data-cv-qt="${q.id}" class="px-2 py-1 bg-emerald-600 text-white rounded text-[11px] font-semibold">To SO</button>` : ''}<button data-pr-qt="${q.id}" class="btn-secondary text-[11px] py-1 px-2"><i class="fa-solid fa-print"></i></button>${canMod() ? `<button data-ed-qt="${q.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-qt="${q.id}" class="text-rose-600 px-1">Delete</button>` : ''}</td></tr>`).join('');
     tbody.querySelectorAll('[data-ed-qt]').forEach(b => b.onclick = () => openQtModal(quotations.find(x => x.id === b.dataset.edQt)));
     tbody.querySelectorAll('[data-dl-qt]').forEach(b => b.onclick = async () => { if (confirm('Delete quotation?')) { await DB.remove('quotations', b.dataset.dlQt); renderQuotations(container); } });
     tbody.querySelectorAll('[data-pr-qt]').forEach(b => b.onclick = () => {
@@ -907,6 +1043,7 @@ export async function renderQuotations(container) {
       window.ERP.pendingOrderExplosion = { targetRoute: 'sales', bomName: `Quotation ${q.quoteNo}`, items: (q.items || []).map(i => ({ ...i, warehouseId: warehouses[0]?.id || '', deliverNowQty: Number(i.qty || 1) })) };
       window.ERP.navigate('sales');
     });
+    Utils.enableTableSort?.(container);
   };
   document.getElementById('qt-search').oninput = drawList;
   document.getElementById('btn-new-qt').onclick = () => openQtModal();
@@ -951,10 +1088,16 @@ export async function renderSalesReturns(container) {
         </div>
         <div class="border rounded-xl overflow-x-auto max-h-56"><table class="w-full text-xs text-left"><thead class="bg-slate-50 border-b"><tr><th class="p-2">Item</th><th class="p-2 text-right">Delivered</th><th class="p-2 text-right">Rate</th><th class="p-2 text-center">Return Qty</th><th class="p-2 text-right">Credit</th></tr></thead><tbody id="sr-items" class="divide-y"></tbody></table></div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div><label class="text-xs font-semibold">Settlement</label><select id="sr-meth" class="input-field text-xs"><option value="Deduct Credit Due">Deduct A/R Due</option><option value="Cash Refund">Cash Refund</option><option value="Bank/Wallet Refund">Bank / Wallet Refund</option></select></div>
+          <div><label class="text-xs font-semibold">Settlement</label><select id="sr-meth" class="input-field text-xs"><option value="Deduct Credit Due" ${existing?.refundMethod === 'Deduct Credit Due' ? 'selected' : ''}>Deduct A/R Due</option><option value="Cash Refund" ${existing?.refundMethod === 'Cash Refund' ? 'selected' : ''}>Cash Refund</option><option value="Bank/Wallet Refund" ${existing?.refundMethod === 'Bank/Wallet Refund' ? 'selected' : ''}>Bank / Wallet Refund</option></select></div>
           <div><label class="text-xs font-semibold">Reason *</label><textarea id="sr-reason" rows="2" class="input-field text-xs">${existing?.reason || ''}</textarea></div>
         </div>
-        <div class="flex justify-between items-center pt-2 border-t"><div class="font-bold text-sm">Credit Total: <span id="sr-tot" class="text-rose-600">0</span></div><button type="submit" class="btn-primary">Save Credit Note</button></div>
+        <div class="flex justify-between items-center pt-2 border-t">
+          <div class="font-bold text-sm">Credit Total: <span id="sr-tot" class="text-rose-600">0</span></div>
+          <div class="flex gap-2">
+            <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
+            <button type="submit" class="btn-primary">Save Credit Note</button>
+          </div>
+        </div>
       </form>`, 'xl');
     const draw = () => {
       const sale = sales.find(s => s.id === document.getElementById('sr-doc').value), tbody = document.getElementById('sr-items');
@@ -992,13 +1135,14 @@ export async function renderSalesReturns(container) {
     const q = document.getElementById('sr-search').value.trim().toLowerCase();
     const list = saleReturns.filter(r => !q || `${r.returnNo} ${r.refDocNo} ${r.partyName}`.toLowerCase().includes(q)).slice().reverse();
     document.getElementById('sr-tbody').innerHTML = !list.length ? `<tr><td colspan="7" class="p-8 text-center text-slate-400">No sales returns recorded.</td></tr>` :
-      list.map(r => `<tr><td class="p-3 font-mono font-bold">${r.returnNo}</td><td class="p-3">${r.date}</td><td class="p-3 font-mono">${r.refDocNo}</td><td class="p-3 font-semibold">${r.partyName}</td><td class="p-3">${r.refundMethod}</td><td class="p-3 text-right font-bold text-rose-600">${Utils.formatMoney(r.totalAmount)}</td><td class="p-3 text-right whitespace-nowrap space-x-1"><button data-pr-sr="${r.id}" class="btn-secondary text-[11px] py-1 px-2"><i class="fa-solid fa-print"></i></button>${canMod() ? `<button data-ed-sr="${r.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-sr="${r.id}" class="text-rose-600 px-1">Delete</button>` : ''}</td></tr>`).join('');
+      list.map(r => `<tr><td class="p-3 font-mono font-bold">${r.returnNo}</td><td class="p-3">${r.date}</td><td class="p-3 font-mono">${r.refDocNo}</td><td class="p-3 font-semibold">${r.partyName}</td><td class="p-3">${r.refundMethod}</td><td class="p-3 text-right font-bold text-rose-600" data-sort="${r.totalAmount || 0}">${Utils.formatMoney(r.totalAmount)}</td><td class="p-3 text-right whitespace-nowrap space-x-1"><button data-pr-sr="${r.id}" class="btn-secondary text-[11px] py-1 px-2"><i class="fa-solid fa-print"></i></button>${canMod() ? `<button data-ed-sr="${r.id}" class="text-blue-600 font-semibold px-1">Edit</button><button data-dl-sr="${r.id}" class="text-rose-600 px-1">Delete</button>` : ''}</td></tr>`).join('');
     container.querySelectorAll('[data-ed-sr]').forEach(b => b.onclick = () => openSretModal(saleReturns.find(x => x.id === b.dataset.edSr)));
     container.querySelectorAll('[data-dl-sr]').forEach(b => b.onclick = async () => { const r = saleReturns.find(x => x.id === b.dataset.dlSr); if (r && confirm(`Delete ${r.returnNo}?`)) { await reverseSaleReturn(r); await DB.remove('returns', r.id); renderSalesReturns(container); } });
     container.querySelectorAll('[data-pr-sr]').forEach(b => b.onclick = () => {
       const r = saleReturns.find(x => x.id === b.dataset.prSr);
       Utils.printDocument({ title: 'CREDIT NOTE', docNo: r.returnNo, date: r.date, statusBadge: 'PROCESSED', partyTitle: 'Customer', partyName: r.partyName, partyMeta: `Ref: ${r.refDocNo}<br/>${Utils.nl2br(r.reason)}`, bodyHTML: `<table><thead><tr><th>Item</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Rate</th><th style="text-align:right;">Credit</th></tr></thead><tbody>${(r.items || []).map(i => `<tr><td>${i.name}</td><td style="text-align:right;">${i.qty}</td><td style="text-align:right;">${Utils.formatMoney(i.unitRate)}</td><td style="text-align:right;font-weight:700;">${Utils.formatMoney(i.qty * i.unitRate)}</td></tr>`).join('')}</tbody></table>`, totalsHTML: `<div style="font-size:15px;font-weight:800;">TOTAL CREDIT: ${Utils.formatMoney(r.totalAmount)}</div>`, settings, forceA4: true });
     });
+    Utils.enableTableSort?.(container);
   };
   document.getElementById('sr-search').oninput = drawList;
   document.getElementById('btn-new-sret').onclick = () => openSretModal();
