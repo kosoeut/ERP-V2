@@ -2,8 +2,7 @@ import * as fbCfg from '../config/firebase-config.js';
 import { initializeApp, getApps, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword,
-  signOut, onAuthStateChanged, sendPasswordResetEmail,
-  setPersistence, browserSessionPersistence
+  signOut, onAuthStateChanged, sendPasswordResetEmail
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { DB } from './db.js';
 import { Utils } from './utils.js';
@@ -73,12 +72,10 @@ export const Auth = {
       return;
     }
 
-    setPersistence(auth, browserSessionPersistence).catch(() => {});
-
     const form = document.getElementById('login-form');
     if (form && !form.dataset.bound) {
       form.dataset.bound = '1';
-      form.onsubmit = async (e) => {
+      form.addEventListener('submit', async (e) => {
         e.preventDefault();
         setLoginError('');
         const email = (document.getElementById('login-email')?.value || '').trim();
@@ -87,21 +84,30 @@ export const Auth = {
         if (!email || !pw) return setLoginError('Please enter email and password.');
 
         try {
-          if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> Signing in...'; }
-          await setPersistence(auth, browserSessionPersistence);
-          await signInWithEmailAndPassword(auth, email, pw);
+          if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> Signing in...';
+          }
+          const cred = await signInWithEmailAndPassword(auth, email, pw);
+          this.currentUser = cred.user;
+          const emp = await resolveEmployeeProfile(cred.user);
+          showLoginUI(false);
+          onAuthenticated(emp);
         } catch (err) {
-          setLoginError(err.message.replace('Firebase:', '').trim());
+          setLoginError((err?.message || 'Login failed').replace('Firebase:', '').trim());
         } finally {
-          if (btn) { btn.disabled = false; btn.innerHTML = 'Sign In'; }
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = 'Sign In';
+          }
         }
-      };
+      });
     }
 
     const forgotBtn = document.getElementById('btn-forgot-pw');
     if (forgotBtn && !forgotBtn.dataset.bound) {
       forgotBtn.dataset.bound = '1';
-      forgotBtn.onclick = async () => {
+      forgotBtn.addEventListener('click', async () => {
         const email = (document.getElementById('login-email')?.value || '').trim();
         if (!email) return setLoginError('Enter your email address first to reset password.');
         try {
@@ -110,7 +116,7 @@ export const Auth = {
         } catch (err) {
           setLoginError(err.message);
         }
-      };
+      });
     }
 
     let started = false;
