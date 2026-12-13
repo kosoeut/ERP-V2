@@ -2,11 +2,13 @@ import * as fbCfg from '../config/firebase-config.js';
 import { initializeApp, getApps, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword,
-  signOut, onAuthStateChanged, sendPasswordResetEmail
+  signOut, onAuthStateChanged, sendPasswordResetEmail,
+  setPersistence, browserSessionPersistence
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { DB } from './db.js';
 import { Utils } from './utils.js';
 
+const SESSION_FLAG = 'erp_active_session';
 const USE_FIREBASE = !!fbCfg.USE_FIREBASE;
 const primaryApp = fbCfg.firebaseApp || fbCfg.app || (getApps().length ? getApps()[0] : null);
 const firebaseConfig = fbCfg.firebaseConfig || fbCfg.config || primaryApp?.options || null;
@@ -72,6 +74,10 @@ export const Auth = {
       return;
     }
 
+    setPersistence(auth, browserSessionPersistence).catch(() => {});
+
+    let started = false;
+
     const form = document.getElementById('login-form');
     if (form && !form.dataset.bound) {
       form.dataset.bound = '1';
@@ -88,12 +94,11 @@ export const Auth = {
             btn.disabled = true;
             btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> Signing in...';
           }
-          const cred = await signInWithEmailAndPassword(auth, email, pw);
-          this.currentUser = cred.user;
-          const emp = await resolveEmployeeProfile(cred.user);
-          showLoginUI(false);
-          onAuthenticated(emp);
+          await setPersistence(auth, browserSessionPersistence);
+          sessionStorage.setItem(SESSION_FLAG, '1');
+          await signInWithEmailAndPassword(auth, email, pw);
         } catch (err) {
+          sessionStorage.removeItem(SESSION_FLAG);
           setLoginError((err?.message || 'Login failed').replace('Firebase:', '').trim());
         } finally {
           if (btn) {
@@ -119,11 +124,20 @@ export const Auth = {
       });
     }
 
-    let started = false;
     onAuthStateChanged(auth, async (user) => {
       if (!user) {
+        sessionStorage.removeItem(SESSION_FLAG);
         this.currentUser = null;
         started = false;
+        showLoginUI(true);
+        return;
+      }
+
+      // If browser/tab was closed without logging out, force fresh login
+      if (!sessionStorage.getItem(SESSION_FLAG)) {
+        this.currentUser = null;
+        started = false;
+        await signOut(auth).catch(() => {});
         showLoginUI(true);
         return;
       }
@@ -137,6 +151,7 @@ export const Auth = {
           onAuthenticated(emp);
         }
       } catch (err) {
+        sessionStorage.removeItem(SESSION_FLAG);
         await signOut(auth).catch(() => {});
         setLoginError(err.message);
         showLoginUI(true);
@@ -159,8 +174,13 @@ export const Auth = {
     }
   },
 
+  async createEmployeeLogin(email, password) {
+    return this.provisionUser(email, password);
+  },
+
   async logout() {
-    DB.clearCache();
+    sessionStorage.removeItem(SESSION_FLAG);
+    DB.clearCache?.();
     if (auth) await signOut(auth).catch(() => {});
     this.currentUser = null;
     showLoginUI(true);
