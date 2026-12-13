@@ -159,6 +159,15 @@ function getEl(...ids) {
   return null;
 }
 
+function getAllEls(...ids) {
+  const out = [];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el && !out.includes(el)) out.push(el);
+  }
+  return out;
+}
+
 function closeMobileSidebar() {
   const sb = getEl('sidebar');
   const ov = getEl('sidebar-overlay');
@@ -166,10 +175,7 @@ function closeMobileSidebar() {
   if (ov) ov.classList.add('hidden');
 }
 
-function renderSidebar() {
-  const nav = getEl('sidebar-nav', 'nav-menu');
-  if (!nav) return;
-
+function buildGroupMenuHtml() {
   const htmlParts = [];
   for (const g of MENU_GROUPS) {
     const visibleItems = g.items.filter(it => hasPerm(it.perm));
@@ -203,26 +209,62 @@ function renderSidebar() {
       + '</div></div>'
     );
   }
+  return htmlParts.join('');
+}
 
-  nav.innerHTML = htmlParts.join('');
+function buildBottomNavHtml() {
+  const quickIds = ['dashboard', 'sales', 'cashbook', 'serials', 'users'];
+  const items = quickIds
+    .map(id => {
+      const grp = MENU_GROUPS.find(g => g.items.some(i => i.id === id));
+      return grp?.items.find(i => i.id === id);
+    })
+    .filter(Boolean)
+    .filter(it => hasPerm(it.perm));
 
-  nav.querySelectorAll('[data-grp-toggle]').forEach(btn => {
+  if (!items.length) return '';
+  return '<div class="grid grid-cols-' + items.length + ' gap-1 px-2 py-1.5">'
+    + items.map(it => {
+      const active = it.id === currentRoute;
+      return '<button type="button" data-route="' + it.id + '" class="flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold '
+        + (active ? 'text-blue-600 bg-blue-50 font-bold' : 'text-slate-500 hover:text-slate-800') + '">'
+        + '<i class="fa-solid ' + it.icon + ' text-sm mb-0.5"></i>'
+        + '<span class="truncate max-w-full">' + it.label.split(' ')[0] + '</span></button>';
+    }).join('')
+    + '</div>';
+}
+
+function bindNavEvents(container) {
+  container.querySelectorAll('[data-grp-toggle]').forEach(btn => {
     btn.onclick = () => {
       const grp = MENU_GROUPS.find(x => x.id === btn.dataset.grpToggle);
       if (grp) grp.open = !grp.open;
-      const body = nav.querySelector('[data-grp-body="' + btn.dataset.grpToggle + '"]');
-      if (body) body.classList.toggle('hidden');
-      const icon = btn.querySelector('.fa-chevron-down');
-      if (icon) icon.classList.toggle('-rotate-90');
+      renderSidebar();
     };
   });
 
-  nav.querySelectorAll('[data-route]').forEach(btn => {
+  container.querySelectorAll('[data-route]').forEach(btn => {
     btn.onclick = () => {
       closeMobileSidebar();
       navigate(btn.dataset.route);
     };
   });
+}
+
+function renderSidebar() {
+  const drawerTargets = getAllEls('desktop-nav', 'mobile-drawer-nav', 'sidebar-nav', 'nav-menu');
+  const groupHtml = buildGroupMenuHtml();
+  for (const nav of drawerTargets) {
+    nav.innerHTML = groupHtml;
+    bindNavEvents(nav);
+  }
+
+  const bottomTargets = getAllEls('mobile-bottom-nav');
+  const bottomHtml = buildBottomNavHtml();
+  for (const bnav of bottomTargets) {
+    bnav.innerHTML = bottomHtml;
+    bindNavEvents(bnav);
+  }
 }
 
 async function navigate(routeId) {
@@ -275,9 +317,9 @@ async function syncBrandAndCurrencies() {
   try {
     const settingsList = await DB.getAll('settings');
     const s = settingsList[0] || {};
-    const nameEl = getEl('brand-name', 'company-name');
+    const nameEl = getEl('sidebar-company-name', 'brand-name', 'company-name');
     const verEl = getEl('brand-version', 'app-version');
-    const logoEl = getEl('brand-logo', 'company-logo');
+    const logoEl = getEl('sidebar-logo-wrap', 'brand-logo', 'company-logo');
 
     if (nameEl) nameEl.textContent = s.companyName || 'SmartBiz ERP';
     if (verEl) verEl.textContent = APP_VERSION;
