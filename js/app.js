@@ -6,6 +6,23 @@ import { Utils } from './core/utils.js';
 const APP_VERSION = 'v2.0 Cloud';
 const BRAND_CACHE_KEY = 'smartbiz_brand_cache';
 
+let currentRoute = 'dashboard';
+let deferredInstallPrompt = null;
+let lastKnownBrand = null;
+
+// Capture PWA install prompt immediately on script load (before Firebase Auth finishes)
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  updateInstallButtonState();
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  updateInstallButtonState();
+  Utils.toast?.('SmartBiz ERP installed successfully!');
+});
+
 const MENU_GROUPS = [
   {
     id: 'grp-overview', en: 'Overview & BI', my: 'ခြုံငုံသုံးသပ်ချက် & BI', icon: 'fa-chart-pie', open: true,
@@ -119,10 +136,6 @@ const ROUTES = {
   backup: { en: 'Backup & Currencies', my: 'Backup နှင့် ငွေကြေးလဲနှုန်း', file: './modules/settings.js', fn: 'renderBackupAudit', tab: 'backup' }
 };
 
-let currentRoute = 'dashboard';
-let deferredInstallPrompt = null;
-let lastKnownBrand = null;
-
 function isMy() {
   const cur = localStorage.getItem('erp_lang') || i18n?.lang || i18n?.currentLang || 'en';
   return cur === 'my' || cur === 'mm';
@@ -137,6 +150,23 @@ function hasPerm(perm) {
   if (!emp) return true;
   const perms = emp.permissions || [];
   return perms.includes('all') || perms.includes(perm);
+}
+
+function getEl(...ids) {
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) return el;
+  }
+  return null;
+}
+
+function getAllEls(...ids) {
+  const out = [];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el && !out.includes(el)) out.push(el);
+  }
+  return out;
 }
 
 function stopCameraStreams(root = document) {
@@ -185,7 +215,76 @@ function forceCloseModal(specificModal = null) {
   ['app-modal', 'scanner-modal', 'qr-modal', 'barcode-modal'].forEach(id => {
     hideModalElement(document.getElementById(id));
   });
+  document.querySelectorAll('.fixed.inset-0:not(.hidden)').forEach(m => {
+    if (m.id !== 'auth-screen' && m.id !== 'sidebar-overlay') hideModalElement(m);
+  });
   stopScannerSafe();
+}
+
+// Guarantee EVERY open modal has a working top-right X and Cancel/Close button
+function ensureModalControls(modalEl) {
+  if (!modalEl || modalEl.classList.contains('hidden')) return;
+  const box = modalEl.querySelector('#app-modal-box, .bg-white, .card') || modalEl.firstElementChild;
+  if (!box) return;
+
+  // Ensure relative positioning so injected X sits cleanly in top-right
+  if (getComputedStyle(box).position === 'static') {
+    box.style.position = 'relative';
+  }
+
+  // Re-bind any existing close buttons directly so they always work
+  box.querySelectorAll('button').forEach(btn => {
+    const txt = (btn.textContent || '').trim();
+    const isX = /close/i.test(btn.id || '') || btn.hasAttribute('data-close-modal') || !!btn.querySelector('.fa-xmark,.fa-times,.fa-close') || /^[×✕x]$/i.test(txt);
+    const isCancel = /^cancel$/i.test(txt) || /^close$/i.test(txt);
+    if ((isX || isCancel) && !btn.dataset.erpCloseWired) {
+      btn.dataset.erpCloseWired = '1';
+      btn.type = 'button';
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        forceCloseModal(modalEl);
+      });
+    }
+  });
+
+  // If no X button exists anywhere in the modal, inject one in the top-right corner
+  const hasX = [...box.querySelectorAll('button')].some(b => {
+    const txt = (b.textContent || '').trim();
+    return b.dataset.erpAutoX === '1' || /close/i.test(b.id || '') || !!b.querySelector('.fa-xmark,.fa-times,.fa-close') || /^[×✕x]$/i.test(txt);
+  });
+
+  if (!hasX) {
+    const xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.dataset.erpAutoX = '1';
+    xBtn.setAttribute('aria-label', 'Close');
+    xBtn.title = 'Close (Esc)';
+    xBtn.className = 'absolute top-3 right-3 z-50 w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition';
+    xBtn.innerHTML = '<i class="fa-solid fa-xmark text-base"></i>';
+    xBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      forceCloseModal(modalEl);
+    };
+    box.appendChild(xBtn);
+  }
+}
+
+function observeModals() {
+  if (document.body.dataset.modalObserverBound) return;
+  document.body.dataset.modalObserverBound = '1';
+
+  const scanOpenModals = () => {
+    document.querySelectorAll('#app-modal, #scanner-modal, #qr-modal, #barcode-modal, .fixed.inset-0').forEach(m => {
+      if (m.id === 'auth-screen' || m.id === 'sidebar-overlay') return;
+      if (!m.classList.contains('hidden')) ensureModalControls(m);
+    });
+  };
+
+  const obs = new MutationObserver(() => scanOpenModals());
+  obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+  scanOpenModals();
 }
 
 window.ERP = {
@@ -215,23 +314,6 @@ window.ERP = {
   reloadHeader: () => syncBrandAndCurrencies()
 };
 
-function getEl(...ids) {
-  for (const id of ids) {
-    const el = document.getElementById(id);
-    if (el) return el;
-  }
-  return null;
-}
-
-function getAllEls(...ids) {
-  const out = [];
-  for (const id of ids) {
-    const el = document.getElementById(id);
-    if (el && !out.includes(el)) out.push(el);
-  }
-  return out;
-}
-
 function findCurrencySelect() {
   return getEl('currency-select', 'cur-select', 'header-currency', 'global-currency')
     || document.querySelector('header select');
@@ -251,12 +333,61 @@ function findLangButton() {
     );
 }
 
+function findInstallButton() {
+  return getEl('btn-install-pwa', 'install-btn', 'pwa-install-btn', 'btn-install')
+    || [...document.querySelectorAll('header button, #sidebar button')].find(b =>
+      /install/i.test(b.textContent || '')
+    );
+}
+
 function findLogoutButton() {
   return getEl('btn-logout', 'logout-btn', 'sidebar-logout')
     || [...document.querySelectorAll('#sidebar button, aside button')].find(b =>
       b.querySelector('.fa-right-from-bracket, .fa-arrow-right-from-bracket, .fa-sign-out-alt, .fa-power-off')
       || /logout|sign\s*out/i.test((b.title || '') + ' ' + (b.getAttribute('aria-label') || ''))
     );
+}
+
+function isStandalonePWA() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function updateInstallButtonState() {
+  let btn = findInstallButton();
+  if (isStandalonePWA()) {
+    if (btn) btn.classList.add('hidden');
+    return;
+  }
+
+  // If no install button exists in header, inject one right before Sync/Currency controls
+  if (!btn) {
+    const syncBtn = findSyncButton();
+    const headerRight = syncBtn?.parentElement;
+    if (headerRight) {
+      btn = document.createElement('button');
+      btn.id = 'btn-install-pwa';
+      btn.type = 'button';
+      btn.className = 'btn-secondary text-xs py-1.5 px-2.5 flex items-center gap-1.5 text-blue-700 border-blue-200 bg-blue-50/70 hover:bg-blue-100';
+      btn.innerHTML = '<i class="fa-solid fa-download"></i><span class="hidden sm:inline">Install App</span>';
+      headerRight.insertBefore(btn, syncBtn);
+    }
+  }
+
+  if (btn) {
+    btn.classList.remove('hidden');
+    btn.onclick = async () => {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice?.outcome === 'accepted') {
+          deferredInstallPrompt = null;
+          btn.classList.add('hidden');
+        }
+      } else {
+        Utils.toast('Browser ညာအပေါ်ထောင့် Address Bar ရှိ Install icon (သို့) Menu -> Install App ကို နှိပ်၍ ထည့်သွင်းနိုင်ပါသည်။', 'info');
+      }
+    };
+  }
 }
 
 function styleLogoContainer(wrap, logoUrl, sizePx = 56) {
@@ -620,27 +751,26 @@ function bindGlobalModalClose() {
   document.body.dataset.modalCloseBound = '1';
 
   document.addEventListener('click', (e) => {
-    // 1. Clicking backdrop of any open modal (including scanner-modal)
     const directModal = findEnclosingModal(e.target);
     if (directModal && e.target === directModal && !directModal.classList.contains('hidden')) {
       forceCloseModal(directModal);
       return;
     }
 
-    // 2. Clicking X / Close button inside any modal or scanner dialog
     const btn = e.target.closest('button, [data-close-modal]');
     if (!btn) return;
 
     const modal = findEnclosingModal(btn);
     if (!modal || modal.classList.contains('hidden')) return;
 
-    const idStr = btn.id || '';
+    const txt = (btn.textContent || '').trim();
     const isCloseBtn =
-      /close/i.test(idStr) ||
+      /close/i.test(btn.id || '') ||
       btn.hasAttribute('data-close-modal') ||
       btn.classList.contains('modal-close') ||
       !!btn.querySelector('.fa-xmark, .fa-times, .fa-close') ||
-      /^[×✕x]$/i.test((btn.textContent || '').trim());
+      /^[×✕x]$/i.test(txt) ||
+      /^cancel$/i.test(txt);
 
     if (isCloseBtn) {
       e.preventDefault();
@@ -661,6 +791,8 @@ function bindGlobalModalClose() {
 
 function bindTopbarAndPWA() {
   bindGlobalModalClose();
+  observeModals();
+  updateInstallButtonState();
 
   const menuBtn = getEl('mobile-menu-btn', 'btn-menu');
   const sb = getEl('sidebar');
@@ -734,22 +866,6 @@ function bindTopbarAndPWA() {
       applyCachedBrand();
     };
   }
-
-  const installBtn = getEl('btn-install-pwa', 'install-btn');
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    deferredInstallPrompt = e;
-    if (installBtn) installBtn.classList.remove('hidden');
-  });
-  if (installBtn) {
-    installBtn.onclick = async () => {
-      if (!deferredInstallPrompt) return Utils.toast('App is already installed or use Browser Menu -> Install App', 'info');
-      deferredInstallPrompt.prompt();
-      await deferredInstallPrompt.userChoice;
-      deferredInstallPrompt = null;
-      installBtn.classList.add('hidden');
-    };
-  }
 }
 
 async function startApp(employee) {
@@ -772,6 +888,7 @@ async function startApp(employee) {
 
 document.addEventListener('DOMContentLoaded', () => {
   bindGlobalModalClose();
+  observeModals();
   applyCachedBrand();
   if (Auth && typeof Auth.init === 'function') {
     Auth.init((emp) => startApp(emp));
