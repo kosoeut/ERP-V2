@@ -1,314 +1,369 @@
 import { DB } from '../core/db.js';
-import { BranchGuard } from '../core/branch-guard.js';
-import { SerialEngine } from '../core/serial-engine.js';
-import { CashbookEngine } from '../core/cashbook-engine.js';
 import { Utils } from '../core/utils.js';
 
 const canPnL = () => window.ERP?.canViewPnL ? window.ERP.canViewPnL() : false;
 const canMargin = () => window.ERP?.canViewMargin ? window.ERP.canViewMargin() : false;
 
-let trendChart = null;
-let catChart = null;
-
+let biCharts = {};
 function destroyCharts() {
-  if (trendChart) { try { trendChart.destroy(); } catch (_) {} trendChart = null; }
-  if (catChart) { try { catChart.destroy(); } catch (_) {} catChart = null; }
+  Object.values(biCharts).forEach(ch => { try { ch?.destroy(); } catch (_) {} });
+  biCharts = {};
 }
 
-function getPeriodRange(period) {
-  const today = Utils.today();
-  if (period === 'today') return { from: today, to: today };
-  if (period === 'month') return { from: today.slice(0, 8) + '01', to: today };
-  if (period === 'last30') return { from: Utils.addDays(today, -30), to: today };
-  if (period === 'year') return { from: today.slice(0, 5) + '01-01', to: today };
-  return { from: '', to: '' };
-}
-
-function renderFallbackBars(el, labels, values, colorCls = 'bg-blue-600') {
-  const max = Math.max(1, ...values.map(v => Math.abs(Number(v) || 0)));
-  if (!labels.length) {
-    el.innerHTML = '<div class="text-center text-slate-400 text-xs py-10">No data in selected period.</div>';
-    return;
-  }
-  el.innerHTML = `<div class="space-y-2 py-2">${labels.map((lb, i) => {
-    const val = Number(values[i] || 0);
-    const pct = Math.min(100, Math.round((Math.abs(val) / max) * 100));
-    return `
-      <div class="text-xs">
-        <div class="flex justify-between mb-0.5"><span class="font-semibold text-slate-700 truncate">${lb}</span><span class="font-bold text-slate-800">${Utils.formatMoney(val)}</span></div>
-        <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full ${colorCls}" style="width:${pct}%"></div></div>
-      </div>`;
-  }).join('')}</div>`;
+function getFiscalRange(fyStartYear, quarter) {
+  const y = Number(fyStartYear);
+  const ranges = {
+    ALL: [`${y}-04-01`, `${y + 1}-03-31`],
+    Q1: [`${y}-04-01`, `${y}-06-30`],
+    Q2: [`${y}-07-01`, `${y}-09-30`],
+    Q3: [`${y}-10-01`, `${y}-12-31`],
+    Q4: [`${y + 1}-01-01`, `${y + 1}-03-31`]
+  };
+  return ranges[quarter] || ranges.ALL;
 }
 
 export async function renderDashboard(container) {
   destroyCharts();
-
-  const [allSales, products, allWarehouses, expenses, deliveries, categories, cbData, serialAlerts] = await Promise.all([
-    DB.getAll('sales'),
-    DB.getAll('products'),
-    DB.getAll('warehouses'),
-    DB.getAll('expenses'),
-    DB.getAll('deliveries'),
-    DB.getAll('productCategories'),
-    CashbookEngine.loadLedger().catch(() => ({ summary: { grandBalance: 0 } })),
-    SerialEngine.getAlerts(30).catch(() => ({ expiringStock: [], expiredStock: [] }))
+  const [sales, products, warehouses, categories, employees, deliveries, expenses, returns, consignments] = await Promise.all([
+    DB.getAll('sales'), DB.getAll('products'), DB.getAll('warehouses'),
+    DB.getAll('productCategories'), DB.getAll('employees'), DB.getAll('deliveries'),
+    DB.getAll('expenses'), DB.getAll('returns'), DB.getAll('consignments')
   ]);
 
-  const warehouses = BranchGuard.filterWarehouses(allWarehouses);
-  const branchSales = BranchGuard.filterRecords(allSales);
+  const l1Cats = categories.filter(c => c.level === 1);
+  const now = new Date();
+  const defaultFY = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+
+  const biState = {
+    period: 'ALL', start: `${now.getFullYear()}-01-01`, end: Utils.today(),
+    warehouseId: '', catL1: '', employeeId: '', paymentMethod: '',
+    month: '', payStatus: '', productId: '', customerId: ''
+  };
 
   container.innerHTML = `
-    <div class="card p-3.5 mb-4 flex flex-wrap gap-3 justify-between items-center">
-      <div class="flex flex-wrap gap-2.5 items-center">
-        <div>
-          <label class="text-[10px] font-bold uppercase text-slate-400 block">Period</label>
-          <select id="db-period" class="input-field text-xs py-1.5 w-36">
-            <option value="all">All Time</option>
-            <option value="today">Today</option>
-            <option value="month">This Month</option>
-            <option value="last30">Last 30 Days</option>
-            <option value="year">This Year</option>
-          </select>
+    <div class="card p-3.5 mb-3 space-y-2.5">
+      <div class="flex flex-wrap gap-2 items-end justify-between">
+        <div class="flex flex-wrap gap-2 items-end">
+          <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Period</label>
+            <select id="bi-per" class="input-field text-xs w-36">
+              <option value="ALL">All Time</option>
+              <option value="30">Last 30 Days</option>
+              <option value="90">Last 90 Days</option>
+              <option value="FY_${defaultFY}">FY ${defaultFY}-${defaultFY + 1}</option>
+              <option value="CUSTOM">Custom Range</option>
+            </select>
+          </div>
+          <div id="bi-cust-dates" class="hidden flex gap-1.5">
+            <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Start</label><input id="bi-st" type="date" class="input-field text-xs w-32" value="${biState.start}"></div>
+            <div><label class="text-[10px] font-bold uppercase text-slate-400 block">End</label><input id="bi-en" type="date" class="input-field text-xs w-32" value="${biState.end}"></div>
+          </div>
+          <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Location</label>
+            <select id="bi-wh" class="input-field text-xs w-36"><option value="">All Locations</option>${warehouses.map(w => `<option value="${w.id}">${w.name}</option>`).join('')}</select>
+          </div>
+          <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Category (L1)</label>
+            <select id="bi-cat" class="input-field text-xs w-36"><option value="">All Categories</option>${l1Cats.map(c => `<option value="${c.id}">${c.name}</option>`).join('')}</select>
+          </div>
+          <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Staff</label>
+            <select id="bi-emp" class="input-field text-xs w-32"><option value="">All Staff</option>${employees.map(e => `<option value="${e.id}">${e.name}</option>`).join('')}</select>
+          </div>
         </div>
-        <div>
-          <label class="text-[10px] font-bold uppercase text-slate-400 block">Location / Branch</label>
-          <select id="db-wh" class="input-field text-xs py-1.5 w-44">
-            <option value="">All Allowed Locations</option>
-            ${warehouses.map(w => `<option value="${w.id}">${w.name} (${w.code || w.id})</option>`).join('')}
-          </select>
+        <div class="flex gap-1.5">
+          <button id="bi-reset" class="btn-secondary text-xs py-1.5"><i class="fa-solid fa-rotate-left"></i> Reset Filters</button>
+          <button onclick="window.ERP.navigate('sales')" class="btn-primary text-xs py-1.5"><i class="fa-solid fa-plus"></i> New SO</button>
         </div>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <button id="db-qa-so" class="btn-primary text-xs"><i class="fa-solid fa-plus"></i> New Sales</button>
-        <button id="db-qa-cb" class="btn-secondary text-xs"><i class="fa-solid fa-book-open text-blue-600"></i> Cashbook</button>
-        <button id="db-qa-sn" class="btn-secondary text-xs"><i class="fa-solid fa-barcode text-indigo-600"></i> Serials</button>
-        <button id="db-qa-tg" class="btn-secondary text-xs"><i class="fa-solid fa-paper-plane text-sky-600"></i> Telegram</button>
+
+      <div id="bi-chips" class="flex flex-wrap gap-1.5 items-center text-[11px]"></div>
+    </div>
+
+    <div id="bi-kpis" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 mb-4"></div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+      <div class="card p-4 lg:col-span-2">
+        <div class="flex justify-between items-center mb-2">
+          <h3 class="font-bold text-sm">Revenue &amp; Profit Trend <span class="text-[11px] font-normal text-slate-400">(Click bar to filter month)</span></h3>
+          <span class="badge bg-blue-50 text-blue-700">${Utils.activeCurrency?.code || 'MMK'}</span>
+        </div>
+        <div class="h-60"><canvas id="bi-ch-trend"></canvas></div>
+      </div>
+      <div class="card p-4">
+        <h3 class="font-bold text-sm mb-2">Payment Methods <span class="text-[11px] font-normal text-slate-400">(Click slice)</span></h3>
+        <div class="h-60"><canvas id="bi-ch-pay"></canvas></div>
       </div>
     </div>
 
-    <div id="db-kpis" class="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 mb-4"></div>
-
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
       <div class="card p-4">
-        <div class="flex justify-between items-center mb-2">
-          <h3 class="text-xs font-bold text-slate-800"><i class="fa-solid fa-chart-column text-blue-600 mr-1.5"></i>Revenue &amp; Profit Trend</h3>
-          <span class="text-[10px] text-slate-400">Monthly Summary</span>
-        </div>
-        <div id="db-trend-wrap" class="h-64 relative"><canvas id="db-trend-canvas"></canvas></div>
+        <h3 class="font-bold text-sm mb-2">Sales by Category <span class="text-[11px] font-normal text-slate-400">(Click bar to drill down)</span></h3>
+        <div class="h-52"><canvas id="bi-ch-cat"></canvas></div>
       </div>
       <div class="card p-4">
-        <div class="flex justify-between items-center mb-2">
-          <h3 class="text-xs font-bold text-slate-800"><i class="fa-solid fa-chart-pie text-indigo-600 mr-1.5"></i>Sales by Category</h3>
-          <span class="text-[10px] text-slate-400">Top Categories</span>
-        </div>
-        <div id="db-cat-wrap" class="h-64 relative"><canvas id="db-cat-canvas"></canvas></div>
+        <h3 class="font-bold text-sm mb-2">Sales by Location / Warehouse <span class="text-[11px] font-normal text-slate-400">(Click bar)</span></h3>
+        <div class="h-52"><canvas id="bi-ch-wh"></canvas></div>
       </div>
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-      <div class="card overflow-hidden lg:col-span-2">
-        <div class="px-4 py-2.5 bg-slate-50 border-b flex justify-between items-center">
-          <span class="text-xs font-bold text-slate-700"><i class="fa-solid fa-clock-rotate-left text-blue-600 mr-1.5"></i>Recent Sales Orders</span>
-          <button id="db-go-sales" class="text-[11px] font-semibold text-blue-600 hover:underline">View All</button>
-        </div>
-        <div class="overflow-x-auto">
-          <table class="w-full text-xs text-left">
-            <thead class="bg-slate-50/70 border-b text-slate-500">
-              <tr><th class="p-2.5">Invoice</th><th class="p-2.5">Customer</th><th class="p-2.5">Delivery</th><th class="p-2.5">Payment</th><th class="p-2.5 text-right">Total</th></tr>
-            </thead>
-            <tbody id="db-recent-sales" class="divide-y"></tbody>
-          </table>
-        </div>
+      <div class="card p-4">
+        <h3 class="font-bold text-sm mb-2.5">Top Products <span class="text-[10px] font-normal text-slate-400">(Click to filter)</span></h3>
+        <div id="bi-top-prod" class="space-y-1.5 text-xs max-h-60 overflow-y-auto"></div>
       </div>
-
-      <div class="space-y-4">
-        <div class="card overflow-hidden">
-          <div class="px-4 py-2.5 bg-slate-50 border-b flex justify-between items-center">
-            <span class="text-xs font-bold text-rose-700"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>Low Stock Alerts</span>
-            <button id="db-go-stock" class="text-[11px] font-semibold text-blue-600 hover:underline">Stock List</button>
-          </div>
-          <div id="db-low-stock" class="divide-y text-xs max-h-52 overflow-y-auto"></div>
-        </div>
-
-        <div class="card overflow-hidden">
-          <div class="px-4 py-2.5 bg-slate-50 border-b flex justify-between items-center">
-            <span class="text-xs font-bold text-amber-700"><i class="fa-solid fa-hourglass-half mr-1.5"></i>Expiring / Expired Serials</span>
-            <button id="db-go-sn" class="text-[11px] font-semibold text-blue-600 hover:underline">Open</button>
-          </div>
-          <div id="db-exp-serials" class="divide-y text-xs max-h-44 overflow-y-auto"></div>
-        </div>
+      <div class="card p-4">
+        <h3 class="font-bold text-sm mb-2.5">Top Customers <span class="text-[10px] font-normal text-slate-400">(Click to filter)</span></h3>
+        <div id="bi-top-cust" class="space-y-1.5 text-xs max-h-60 overflow-y-auto"></div>
+      </div>
+      <div class="card p-4">
+        <h3 class="font-bold text-sm mb-2.5">Filtered Live Orders (<span id="bi-ord-cnt">0</span>)</h3>
+        <div id="bi-live-ord" class="space-y-1.5 text-xs max-h-60 overflow-y-auto"></div>
       </div>
     </div>
   `;
 
-  const catNameOf = (prod) => {
-    if (!prod) return 'General';
-    const cId = prod.categoryId || prod.category;
-    const hit = categories.find(c => c.id === cId || c.name === cId);
-    return hit?.name || prod.categoryName || prod.category || 'General';
+  const prodMap = new Map(products.map(p => [p.id, p]));
+  const catMap = new Map(categories.map(c => [c.id, c]));
+
+  const toggleCross = (key, val) => {
+    biState[key] = biState[key] === val ? '' : val;
+    renderBI();
   };
 
-  const draw = () => {
-    const period = document.getElementById('db-period').value;
-    const whId = document.getElementById('db-wh').value;
-    const { from, to } = getPeriodRange(period);
-
-    const sales = branchSales.filter(s => {
-      if (from && (s.date || '') < from) return false;
-      if (to && (s.date || '') > to) return false;
-      if (whId) {
-        const hasWh = s.warehouseId === whId || (s.items || []).some(i => i.warehouseId === whId);
-        if (!hasWh) return false;
-      }
-      return true;
-    });
-
-    const periodExpenses = expenses.filter(ex => {
-      if (from && (ex.date || '') < from) return false;
-      if (to && (ex.date || '') > to) return false;
-      return true;
-    });
-
-    const netRevenue = sales.reduce((a, s) => a + Number(s.grandTotal || 0), 0);
-    const totalCogs = sales.reduce((a, s) => a + Number(s.fifoCogs || 0), 0);
-    const totalExp = periodExpenses.reduce((a, e) => a + Number(e.amount || 0), 0);
-    const grossProfit = netRevenue - totalCogs;
-    const netProfit = grossProfit - totalExp;
-    const totalDue = sales.reduce((a, s) => a + Math.max(0, Number(s.dueAmount || 0)), 0);
-    const pendingDel = deliveries.filter(d => d.status !== 'Delivered' && d.status !== 'Failed').length;
-
-    const lowStockItems = products.filter(p => {
-      const stk = whId
-        ? Number(p.stock?.[whId] || 0)
-        : BranchGuard.getVisibleProductStock(p, allWarehouses);
-      return stk <= Number(p.minStock || 5);
-    });
-
-    const expAll = [...(serialAlerts.expiredStock || []), ...(serialAlerts.expiringStock || [])];
-
-    // 1. KPI Cards
-    const kpiCards = [
-      { label: 'Net Revenue', val: Utils.formatMoney(netRevenue), sub: `${sales.length} order(s)`, cls: 'text-blue-600', route: 'sales' },
-      ...(canPnL() || canMargin()
-        ? [{ label: 'FIFO Net Profit', val: Utils.formatMoney(netProfit), sub: `GP: ${Utils.formatMoney(grossProfit)}`, cls: netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600', route: 'reports' }]
-        : [{ label: 'Pending Deliveries', val: `${pendingDel}`, sub: 'Open waybills', cls: 'text-indigo-600', route: 'deliveries' }]),
-      { label: 'Cash & Bank', val: Utils.formatMoney(cbData?.summary?.grandBalance || 0), sub: 'Cashbook total', cls: 'text-slate-800', route: 'cashbook' },
-      { label: 'A/R Due', val: Utils.formatMoney(totalDue), sub: 'Unpaid invoices', cls: totalDue > 0 ? 'text-amber-600' : 'text-emerald-600', route: 'payments' },
-      { label: 'Low Stock SKUs', val: `${lowStockItems.length}`, sub: 'At or below min', cls: lowStockItems.length > 0 ? 'text-rose-600' : 'text-emerald-600', route: 'stock-list' },
-      { label: 'Expiry Alerts', val: `${expAll.length}`, sub: `${serialAlerts.expiredStock.length} exp / ${serialAlerts.expiringStock.length} soon`, cls: expAll.length > 0 ? 'text-amber-700' : 'text-emerald-600', route: 'serials' }
-    ];
-
-    const kpiBox = document.getElementById('db-kpis');
-    kpiBox.innerHTML = kpiCards.map(k => `
-      <button type="button" data-kpi-go="${k.route}" class="kpi-card text-left hover:border-blue-300 transition cursor-pointer">
-        <p class="text-[11px] text-slate-500 font-semibold">${k.label}</p>
-        <p class="text-lg font-extrabold ${k.cls} mt-0.5 truncate">${k.val}</p>
-        <p class="text-[10px] text-slate-400 mt-0.5 truncate">${k.sub}</p>
-      </button>`).join('');
-    kpiBox.querySelectorAll('[data-kpi-go]').forEach(b => b.onclick = () => window.ERP.navigate(b.dataset.kpiGo));
-
-    // 2. Charts Data
-    const monthMap = {};
-    sales.forEach(s => {
-      const m = (s.date || Utils.today()).slice(0, 7);
-      if (!monthMap[m]) monthMap[m] = { rev: 0, gp: 0 };
-      const rev = Number(s.grandTotal || 0);
-      monthMap[m].rev += rev;
-      monthMap[m].gp += (rev - Number(s.fifoCogs || 0));
-    });
-    const mLabels = Object.keys(monthMap).sort();
-    const mRev = mLabels.map(m => Math.round(monthMap[m].rev));
-    const mGp = mLabels.map(m => Math.round(monthMap[m].gp));
-
-    const catMap = {};
-    sales.forEach(s => {
-      (s.items || []).forEach(it => {
-        const prod = products.find(p => p.id === it.productId);
-        const cname = catNameOf(prod);
-        const lineAmt = Math.max(0, (Number(it.qty || 0) * Number(it.price || 0)) - Number(it.discAmt || 0));
-        catMap[cname] = (catMap[cname] || 0) + lineAmt;
-      });
-    });
-    const catSorted = Object.entries(catMap).sort((a, b) => b[1] - a[1]).slice(0, 6);
-    const cLabels = catSorted.map(x => x[0]);
-    const cVals = catSorted.map(x => Math.round(x[1]));
-
-    destroyCharts();
-    const trendWrap = document.getElementById('db-trend-wrap');
-    const catWrap = document.getElementById('db-cat-wrap');
-
-    if (typeof window.Chart !== 'undefined' && mLabels.length) {
-      trendWrap.innerHTML = '<canvas id="db-trend-canvas"></canvas>';
-      const datasets = [{ label: 'Revenue', data: mRev, backgroundColor: '#2563eb', borderRadius: 6 }];
-      if (canMargin() || canPnL()) {
-        datasets.push({ label: 'Gross Profit', data: mGp, backgroundColor: '#10b981', borderRadius: 6 });
-      }
-      trendChart = new window.Chart(document.getElementById('db-trend-canvas'), {
-        type: 'bar',
-        data: { labels: mLabels, datasets },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
-      });
-    } else {
-      renderFallbackBars(trendWrap, mLabels, mRev, 'bg-blue-600');
+  const renderBI = () => {
+    let start = '', end = '';
+    if (biState.period === '30' || biState.period === '90') {
+      start = Utils.addDays(Utils.today(), -Number(biState.period));
+      end = Utils.today();
+    } else if (biState.period.startsWith('FY_')) {
+      [start, end] = getFiscalRange(biState.period.slice(3), 'ALL');
+    } else if (biState.period === 'CUSTOM') {
+      start = biState.start; end = biState.end;
     }
 
-    if (typeof window.Chart !== 'undefined' && cLabels.length) {
-      catWrap.innerHTML = '<canvas id="db-cat-canvas"></canvas>';
-      catChart = new window.Chart(document.getElementById('db-cat-canvas'), {
+    const fSales = sales.filter(s => {
+      if (start && (s.date < start || s.date > end)) return false;
+      if (biState.month && !(s.date || '').startsWith(biState.month)) return false;
+      if (biState.warehouseId && s.warehouseId !== biState.warehouseId && !(s.items || []).some(i => i.warehouseId === biState.warehouseId)) return false;
+      if (biState.employeeId && s.employeeId !== biState.employeeId) return false;
+      if (biState.paymentMethod && s.paymentMethod !== biState.paymentMethod) return false;
+      if (biState.payStatus === 'DUE' && Number(s.dueAmount || 0) <= 0) return false;
+      if (biState.payStatus === 'PAID' && Number(s.dueAmount || 0) > 0) return false;
+      if (biState.customerId && s.customerId !== biState.customerId) return false;
+      if (biState.productId && !(s.items || []).some(i => i.productId === biState.productId)) return false;
+      if (biState.catL1 && !(s.items || []).some(i => prodMap.get(i.productId)?.catL1 === biState.catL1)) return false;
+      return true;
+    });
+
+    const fExp = expenses.filter(e => (!start || (e.date >= start && e.date <= end)) && (!biState.month || (e.date || '').startsWith(biState.month)));
+    const fRet = returns.filter(r => r.type === 'SALE_RETURN' && (!start || (r.date >= start && r.date <= end)) && (!biState.month || (r.date || '').startsWith(biState.month)));
+
+    const chips = [];
+    if (biState.month) chips.push({ k: 'month', lbl: `Month: ${biState.month}` });
+    if (biState.paymentMethod) chips.push({ k: 'paymentMethod', lbl: `Payment: ${biState.paymentMethod}` });
+    if (biState.payStatus) chips.push({ k: 'payStatus', lbl: `Status: ${biState.payStatus}` });
+    if (biState.productId) chips.push({ k: 'productId', lbl: `Product: ${prodMap.get(biState.productId)?.name || biState.productId}` });
+    if (biState.customerId) chips.push({ k: 'customerId', lbl: `Customer Selected` });
+    if (biState.catL1) chips.push({ k: 'catL1', lbl: `Category: ${catMap.get(biState.catL1)?.name || ''}` });
+    if (biState.warehouseId) chips.push({ k: 'warehouseId', lbl: `Location: ${warehouses.find(w => w.id === biState.warehouseId)?.name || ''}` });
+
+    document.getElementById('bi-chips').innerHTML = chips.length
+      ? `<span class="text-slate-400 font-semibold">Active Cross-Filters:</span>` + chips.map(c => `<button data-rm-chip="${c.k}" class="badge bg-blue-600 text-white hover:bg-blue-700 gap-1">${c.lbl} <i class="fa-solid fa-xmark"></i></button>`).join('')
+      : `<span class="text-slate-400"><i class="fa-solid fa-wand-magic-sparkles text-blue-500 mr-1"></i>Tip: Click any KPI card, chart bar/slice, or top product/customer below to cross-filter instantly.</span>`;
+    document.querySelectorAll('[data-rm-chip]').forEach(b => b.onclick = () => {
+      biState[b.dataset.rmChip] = '';
+      if (b.dataset.rmChip === 'warehouseId') document.getElementById('bi-wh').value = '';
+      if (b.dataset.rmChip === 'catL1') document.getElementById('bi-cat').value = '';
+      renderBI();
+    });
+
+    const grossRev = fSales.reduce((a, s) => a + Number(s.grandTotal || 0), 0);
+    const retVal = fRet.reduce((a, r) => a + Number(r.totalAmount || 0), 0);
+    const netRev = grossRev - retVal;
+    const fifoCogs = fSales.reduce((a, s) => a + Number(s.fifoCogs ?? (s.items || []).reduce((x, i) => x + (Number(i.cost || 0) * Number(i.qty || 0)), 0)), 0);
+    const gp = netRev - fifoCogs;
+    const opExp = fExp.reduce((a, e) => a + Number(e.amount || 0), 0);
+    const netProfit = gp - opExp;
+    const arDue = fSales.reduce((a, s) => a + Number(s.dueAmount || 0), 0);
+    const openDels = deliveries.filter(d => d.status !== 'Delivered' && d.status !== 'Failed').length;
+    const lowStockCnt = products.filter(p => warehouses.reduce((a, w) => a + Number(p.stock?.[w.id] || 0), 0) <= Number(p.minStock || 5)).length;
+    const openCons = consignments.filter(c => c.status !== 'Closed').length;
+
+    document.getElementById('bi-kpis').innerHTML = `
+      <div id="kpi-paid" class="kpi-card interactive ${biState.payStatus === 'PAID' ? 'active-filter' : ''}">
+        <p class="text-[11px] text-slate-500 font-semibold">Net Revenue</p>
+        <p class="text-lg font-extrabold text-blue-600 mt-0.5">${Utils.formatMoney(netRev)}</p>
+        <p class="text-[10px] text-slate-400">${fSales.length} orders • Click Paid</p>
+      </div>
+      ${canPnL() ? `
+        <div class="kpi-card">
+          <p class="text-[11px] text-slate-500 font-semibold">FIFO Net Profit</p>
+          <p class="text-lg font-extrabold ${netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'} mt-0.5">${Utils.formatMoney(netProfit)}</p>
+          <p class="text-[10px] text-slate-400">GP: ${Utils.formatMoney(gp)}</p>
+        </div>` : `
+        <div class="kpi-card">
+          <p class="text-[11px] text-slate-500 font-semibold">Avg Order Value</p>
+          <p class="text-lg font-extrabold text-emerald-600 mt-0.5">${Utils.formatMoney(fSales.length ? netRev / fSales.length : 0)}</p>
+          <p class="text-[10px] text-slate-400">Per Invoice</p>
+        </div>`}
+      <div id="kpi-due" class="kpi-card interactive ${biState.payStatus === 'DUE' ? 'active-filter' : ''}">
+        <p class="text-[11px] text-slate-500 font-semibold">A/R Balance Due</p>
+        <p class="text-lg font-extrabold text-amber-600 mt-0.5">${Utils.formatMoney(arDue)}</p>
+        <p class="text-[10px] text-slate-400">Click to filter Due</p>
+      </div>
+      <div onclick="window.ERP.navigate('deliveries')" class="kpi-card interactive">
+        <p class="text-[11px] text-slate-500 font-semibold">Active Deliveries</p>
+        <p class="text-lg font-extrabold text-indigo-600 mt-0.5">${openDels}</p>
+        <p class="text-[10px] text-slate-400">In pipeline →</p>
+      </div>
+      <div onclick="window.ERP.navigate('stock-list')" class="kpi-card interactive">
+        <p class="text-[11px] text-slate-500 font-semibold">Low Stock SKUs</p>
+        <p class="text-lg font-extrabold text-rose-600 mt-0.5">${lowStockCnt}</p>
+        <p class="text-[10px] text-slate-400">Needs restock →</p>
+      </div>
+      <div onclick="window.ERP.navigate('consign-out')" class="kpi-card interactive">
+        <p class="text-[11px] text-slate-500 font-semibold">Open Consignments</p>
+        <p class="text-lg font-extrabold text-purple-600 mt-0.5">${openCons}</p>
+        <p class="text-[10px] text-slate-400">Active batches →</p>
+      </div>
+    `;
+    document.getElementById('kpi-paid').onclick = () => toggleCross('payStatus', 'PAID');
+    document.getElementById('kpi-due').onclick = () => toggleCross('payStatus', 'DUE');
+
+    if (window.Chart) {
+      const rate = Number(Utils.activeCurrency?.rate) || 1;
+      destroyCharts();
+
+      const mMap = {};
+      fSales.forEach(s => {
+        const m = (s.date || '').slice(0, 7) || 'N/A';
+        mMap[m] = mMap[m] || { rev: 0, gp: 0 };
+        const c = Number(s.fifoCogs ?? (s.items || []).reduce((x, i) => x + (Number(i.cost || 0) * Number(i.qty || 0)), 0));
+        mMap[m].rev += Number(s.grandTotal || 0);
+        mMap[m].gp += (Number(s.grandTotal || 0) - c);
+      });
+      const mLabels = Object.keys(mMap).sort();
+      const trendDatasets = [{ label: 'Revenue', data: mLabels.map(l => +(mMap[l].rev / rate).toFixed(2)), backgroundColor: '#2563eb', borderRadius: 5 }];
+      if (canMargin()) trendDatasets.push({ label: 'Gross Profit', data: mLabels.map(l => +(mMap[l].gp / rate).toFixed(2)), backgroundColor: '#10b981', borderRadius: 5 });
+
+      biCharts.trend = new Chart(document.getElementById('bi-ch-trend'), {
+        type: 'bar',
+        data: { labels: mLabels.length ? mLabels : ['No Data'], datasets: trendDatasets },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          onClick: (_, els) => { if (els.length && mLabels[els[0].index]) toggleCross('month', mLabels[els[0].index]); }
+        }
+      });
+
+      const pMap = {};
+      fSales.forEach(s => { const k = s.paymentMethod || 'Other'; pMap[k] = (pMap[k] || 0) + Number(s.grandTotal || 0); });
+      const pLabels = Object.keys(pMap);
+      biCharts.pay = new Chart(document.getElementById('bi-ch-pay'), {
+        type: 'doughnut',
+        data: {
+          labels: pLabels.length ? pLabels : ['No Data'],
+          datasets: [{ data: pLabels.length ? pLabels.map(l => +(pMap[l] / rate).toFixed(2)) : [1], backgroundColor: ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444'] }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          onClick: (_, els) => { if (els.length && pLabels[els[0].index]) toggleCross('paymentMethod', pLabels[els[0].index]); }
+        }
+      });
+
+      const cMap = {};
+      fSales.forEach(s => (s.items || []).forEach(i => {
+        const cid = prodMap.get(i.productId)?.catL1 || 'other';
+        cMap[cid] = (cMap[cid] || 0) + Math.max(0, (Number(i.qty) * Number(i.price)) - Number(i.discAmt || 0));
+      }));
+      const cKeys = Object.keys(cMap);
+      biCharts.cat = new Chart(document.getElementById('bi-ch-cat'), {
         type: 'bar',
         data: {
-          labels: cLabels,
-          datasets: [{ label: 'Sales', data: cVals, backgroundColor: ['#6366f1', '#3b82f6', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'], borderRadius: 6 }]
+          labels: cKeys.length ? cKeys.map(k => catMap.get(k)?.name || 'General') : ['No Data'],
+          datasets: [{ label: 'Sales', data: cKeys.length ? cKeys.map(k => +(cMap[k] / rate).toFixed(2)) : [0], backgroundColor: '#6366f1', borderRadius: 5 }]
         },
-        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+        options: {
+          indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+          onClick: (_, els) => {
+            if (els.length && cKeys[els[0].index] && cKeys[els[0].index] !== 'other') {
+              const target = biState.catL1 === cKeys[els[0].index] ? '' : cKeys[els[0].index];
+              biState.catL1 = target;
+              document.getElementById('bi-cat').value = target;
+              renderBI();
+            }
+          }
+        }
       });
-    } else {
-      renderFallbackBars(catWrap, cLabels, cVals, 'bg-indigo-600');
+
+      const wMap = {};
+      warehouses.forEach(w => { wMap[w.id] = 0; });
+      fSales.forEach(s => (s.items || []).forEach(i => {
+        const wid = i.warehouseId || s.warehouseId;
+        if (wid) wMap[wid] = (wMap[wid] || 0) + Math.max(0, (Number(i.qty) * Number(i.price)) - Number(i.discAmt || 0));
+      }));
+      const wKeys = Object.keys(wMap);
+      biCharts.wh = new Chart(document.getElementById('bi-ch-wh'), {
+        type: 'bar',
+        data: {
+          labels: wKeys.map(k => warehouses.find(w => w.id === k)?.name || k),
+          datasets: [{ label: 'Location Sales', data: wKeys.map(k => +(wMap[k] / rate).toFixed(2)), backgroundColor: '#0ea5e9', borderRadius: 5 }]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          onClick: (_, els) => {
+            if (els.length && wKeys[els[0].index]) {
+              const target = biState.warehouseId === wKeys[els[0].index] ? '' : wKeys[els[0].index];
+              biState.warehouseId = target;
+              document.getElementById('bi-wh').value = target;
+              renderBI();
+            }
+          }
+        }
+      });
     }
 
-    // 3. Recent Sales Table
-    const recent = sales.slice().reverse().slice(0, 8);
-    document.getElementById('db-recent-sales').innerHTML = !recent.length
-      ? '<tr><td colspan="5" class="p-6 text-center text-slate-400">No sales orders in this period.</td></tr>'
-      : recent.map(s => `
-          <tr class="hover:bg-slate-50 cursor-pointer" data-db-so="${s.id}">
-            <td class="p-2.5"><div class="font-mono font-bold text-slate-800">${s.invoiceNo}</div><div class="text-[10px] text-slate-400">${s.date}</div></td>
-            <td class="p-2.5 font-semibold">${s.customerName || '-'}</td>
-            <td class="p-2.5"><span class="badge ${s.deliveryStatus === 'Delivered' ? 'bg-emerald-100 text-emerald-700' : s.deliveryStatus === 'Partial' ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-800'}">${s.deliveryStatus || 'Pending'}</span></td>
-            <td class="p-2.5"><span class="badge ${Number(s.dueAmount) > 0 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}">${s.paymentStatus || 'Paid'}</span></td>
-            <td class="p-2.5 text-right font-bold text-blue-600">${Utils.formatMoney(s.grandTotal)}</td>
-          </tr>`).join('');
-    document.querySelectorAll('[data-db-so]').forEach(tr => tr.onclick = () => window.ERP.navigate('sales'));
+    const prodAgg = {}, custAgg = {};
+    fSales.forEach(s => {
+      const ck = s.customerId || s.customerName;
+      custAgg[ck] = custAgg[ck] || { id: s.customerId, name: s.customerName, rev: 0, cnt: 0 };
+      custAgg[ck].rev += Number(s.grandTotal || 0); custAgg[ck].cnt++;
+      (s.items || []).forEach(i => {
+        prodAgg[i.productId] = prodAgg[i.productId] || { id: i.productId, name: i.name, qty: 0, rev: 0 };
+        prodAgg[i.productId].qty += Number(i.qty || 0);
+        prodAgg[i.productId].rev += Math.max(0, (Number(i.qty) * Number(i.price)) - Number(i.discAmt || 0));
+      });
+    });
 
-    // 4. Low Stock Alerts
-    document.getElementById('db-low-stock').innerHTML = !lowStockItems.length
-      ? '<div class="p-4 text-center text-emerald-600 font-semibold">All stock levels look healthy.</div>'
-      : lowStockItems.slice(0, 8).map(p => {
-          const stk = whId ? Number(p.stock?.[whId] || 0) : BranchGuard.getVisibleProductStock(p, allWarehouses);
-          return `<div class="px-3.5 py-2 flex justify-between items-center gap-2"><div class="truncate"><div class="font-semibold text-slate-800 truncate">${p.name}</div><div class="text-[10px] text-slate-400">${p.sku}</div></div><span class="badge bg-rose-100 text-rose-700 shrink-0">${stk} ${p.unit || ''}</span></div>`;
-        }).join('');
+    const topProds = Object.values(prodAgg).sort((a, b) => b.rev - a.rev).slice(0, 8);
+    document.getElementById('bi-top-prod').innerHTML = !topProds.length ? `<p class="text-slate-400">No data.</p>` :
+      topProds.map(p => `<div data-bi-p="${p.id}" class="p-2 rounded-lg flex justify-between cursor-pointer ${biState.productId === p.id ? 'bg-blue-600 text-white' : 'bg-slate-50 hover:bg-blue-50'}"><span class="font-semibold truncate pr-2">${p.name} (${p.qty})</span><span class="font-bold whitespace-nowrap">${Utils.formatMoney(p.rev)}</span></div>`).join('');
+    document.querySelectorAll('[data-bi-p]').forEach(el => el.onclick = () => toggleCross('productId', el.dataset.biP));
 
-    // 5. Expiring Serials
-    document.getElementById('db-exp-serials').innerHTML = !expAll.length
-      ? '<div class="p-4 text-center text-slate-400">No expiring or expired serials.</div>'
-      : expAll.slice(0, 6).map(r => `
-          <div class="px-3.5 py-2 flex justify-between items-center gap-2">
-            <div class="truncate"><div class="font-mono font-bold text-slate-800">${r.serialNo}</div><div class="text-[10px] text-slate-400 truncate">${r.productName}</div></div>
-            <span class="badge ${r.daysLeft < 0 ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800'} shrink-0">${r.daysLeft < 0 ? 'Expired' : r.daysLeft + 'd left'}</span>
-          </div>`).join('');
+    const topCusts = Object.values(custAgg).sort((a, b) => b.rev - a.rev).slice(0, 8);
+    document.getElementById('bi-top-cust').innerHTML = !topCusts.length ? `<p class="text-slate-400">No data.</p>` :
+      topCusts.map(c => `<div data-bi-c="${c.id}" class="p-2 rounded-lg flex justify-between cursor-pointer ${biState.customerId === c.id ? 'bg-blue-600 text-white' : 'bg-slate-50 hover:bg-blue-50'}"><span class="font-semibold truncate pr-2">${c.name} (${c.cnt})</span><span class="font-bold whitespace-nowrap">${Utils.formatMoney(c.rev)}</span></div>`).join('');
+    document.querySelectorAll('[data-bi-c]').forEach(el => el.onclick = () => toggleCross('customerId', el.dataset.biC));
+
+    document.getElementById('bi-ord-cnt').textContent = fSales.length;
+    document.getElementById('bi-live-ord').innerHTML = !fSales.length ? `<p class="text-slate-400">No matching orders.</p>` :
+      fSales.slice(-10).reverse().map(s => `<div onclick="window.ERP.navigate('sales')" class="p-2 bg-slate-50 hover:bg-blue-50 rounded-lg flex justify-between cursor-pointer"><div><strong class="font-mono">${s.invoiceNo}</strong> • ${s.customerName}<div class="text-[10px] text-slate-400">${s.date} • ${s.paymentMethod}</div></div><div class="text-right"><div class="font-bold text-blue-600">${Utils.formatMoney(s.grandTotal)}</div><span class="badge ${s.dueAmount > 0 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}">${s.paymentStatus}</span></div></div>`).join('');
   };
 
-  document.getElementById('db-period').onchange = draw;
-  document.getElementById('db-wh').onchange = draw;
-  document.getElementById('db-qa-so').onclick = () => window.ERP.navigate('sales');
-  document.getElementById('db-qa-cb').onclick = () => window.ERP.navigate('cashbook');
-  document.getElementById('db-qa-sn').onclick = () => window.ERP.navigate('serials');
-  document.getElementById('db-qa-tg').onclick = () => window.ERP.openTelegramConfig();
-  document.getElementById('db-go-sales').onclick = () => window.ERP.navigate('sales');
-  document.getElementById('db-go-stock').onclick = () => window.ERP.navigate('stock-list');
-  document.getElementById('db-go-sn').onclick = () => window.ERP.navigate('serials');
+  document.getElementById('bi-per').onchange = (e) => {
+    biState.period = e.target.value;
+    document.getElementById('bi-cust-dates').classList.toggle('hidden', biState.period !== 'CUSTOM');
+    renderBI();
+  };
+  document.getElementById('bi-st').onchange = (e) => { biState.start = e.target.value; renderBI(); };
+  document.getElementById('bi-en').onchange = (e) => { biState.end = e.target.value; renderBI(); };
+  document.getElementById('bi-wh').onchange = (e) => { biState.warehouseId = e.target.value; renderBI(); };
+  document.getElementById('bi-cat').onchange = (e) => { biState.catL1 = e.target.value; renderBI(); };
+  document.getElementById('bi-emp').onchange = (e) => { biState.employeeId = e.target.value; renderBI(); };
+  document.getElementById('bi-reset').onclick = () => {
+    Object.assign(biState, { period: 'ALL', warehouseId: '', catL1: '', employeeId: '', paymentMethod: '', month: '', payStatus: '', productId: '', customerId: '' });
+    ['bi-wh', 'bi-cat', 'bi-emp'].forEach(id => document.getElementById(id).value = '');
+    document.getElementById('bi-per').value = 'ALL';
+    document.getElementById('bi-cust-dates').classList.add('hidden');
+    renderBI();
+  };
 
-  draw();
+  renderBI();
 }
 // === END OF dashboard.js ===
