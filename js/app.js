@@ -1,0 +1,468 @@
+import { DB } from './core/db.js';
+import { Auth } from './core/auth.js';
+import { i18n } from './core/i18n.js';
+import { Utils } from './core/utils.js';
+
+const APP_VERSION = 'v2.0 Enterprise Cloud';
+
+const MENU_GROUPS = [
+  {
+    id: 'grp-overview', label: 'Overview & BI', icon: 'fa-chart-pie', open: true,
+    items: [
+      { id: 'dashboard', label: 'Interactive BI Dashboard', icon: 'fa-gauge-high', perm: 'dashboard' },
+      { id: 'reports', label: 'Report Center (16+)', icon: 'fa-chart-line', perm: 'reports' }
+    ]
+  },
+  {
+    id: 'grp-sales', label: 'Sales & Delivery', icon: 'fa-bag-shopping', open: false,
+    items: [
+      { id: 'sales', label: 'Sales Orders', icon: 'fa-file-invoice-dollar', perm: 'sales' },
+      { id: 'quotations', label: 'Quotations', icon: 'fa-file-signature', perm: 'quotations' },
+      { id: 'deliveries', label: 'Delivery & Waybill', icon: 'fa-truck-fast', perm: 'deliveries' },
+      { id: 'sales-returns', label: 'Sales Returns', icon: 'fa-rotate-left', perm: 'sales' },
+      { id: 'customers', label: 'Customers', icon: 'fa-users', perm: 'customers' }
+    ]
+  },
+  {
+    id: 'grp-purchasing', label: 'Purchasing', icon: 'fa-cart-shopping', open: false,
+    items: [
+      { id: 'purchases', label: 'Purchase Orders', icon: 'fa-cart-plus', perm: 'purchases' },
+      { id: 'purchase-returns', label: 'Purchase Returns', icon: 'fa-truck-arrow-right', perm: 'purchases' },
+      { id: 'suppliers', label: 'Suppliers', icon: 'fa-industry', perm: 'suppliers' }
+    ]
+  },
+  {
+    id: 'grp-inventory', label: 'Inventory & BOM', icon: 'fa-boxes-stacked', open: false,
+    items: [
+      { id: 'products', label: 'Products Setup', icon: 'fa-box-open', perm: 'inventory' },
+      { id: 'stock-list', label: 'Stock & FIFO Valuation', icon: 'fa-warehouse', perm: 'inventory' },
+      { id: 'transfers', label: 'Stock Transfer', icon: 'fa-right-left', perm: 'inventory' },
+      { id: 'adjustments', label: 'Stock Adjustment', icon: 'fa-sliders', perm: 'inventory' },
+      { id: 'serials', label: 'Serials & Warranty', icon: 'fa-barcode', perm: 'inventory' },
+      { id: 'bom', label: 'BOM Recipes & List', icon: 'fa-industry', perm: 'bom' }
+    ]
+  },
+  {
+    id: 'grp-consign', label: 'Consignment', icon: 'fa-people-carry-box', open: false,
+    items: [
+      { id: 'consign-in', label: 'Consignment In (Vendor)', icon: 'fa-dolly', perm: 'consignment' },
+      { id: 'consign-out', label: 'Consignment Out (Dealer)', icon: 'fa-store', perm: 'consignment' }
+    ]
+  },
+  {
+    id: 'grp-accounts', label: 'Accounts & Finance', icon: 'fa-landmark', open: false,
+    items: [
+      { id: 'cashbook', label: 'Cashbook & Closing', icon: 'fa-book-open', perm: 'accounts' },
+      { id: 'payments', label: 'A/R, A/P & Payments', icon: 'fa-money-bill-transfer', perm: 'accounts' },
+      { id: 'expenses', label: 'Operating Expenses', icon: 'fa-receipt', perm: 'accounts' }
+    ]
+  },
+  {
+    id: 'grp-settings', label: 'Settings & Admin', icon: 'fa-gear', open: false,
+    items: [
+      { id: 'company', label: 'Company & Logo', icon: 'fa-building', perm: 'settings' },
+      { id: 'users', label: 'Users, Login & Rights', icon: 'fa-user-shield', perm: 'settings' },
+      { id: 'telegram', label: 'Telegram Bot Alerts', icon: 'fa-paper-plane', perm: 'settings' },
+      { id: 'categories', label: '3-Layer Categories', icon: 'fa-sitemap', perm: 'settings' },
+      { id: 'exp-categories', label: 'Expense Categories', icon: 'fa-tags', perm: 'settings' },
+      { id: 'pay-methods', label: 'Payment Methods', icon: 'fa-credit-card', perm: 'settings' },
+      { id: 'tax-tiers', label: 'Tax Tiers', icon: 'fa-percent', perm: 'settings' },
+      { id: 'pay-terms', label: 'Payment Terms', icon: 'fa-calendar-days', perm: 'settings' },
+      { id: 'price-tiers', label: 'Price Tiers', icon: 'fa-layer-group', perm: 'settings' },
+      { id: 'warehouses', label: 'Warehouses', icon: 'fa-warehouse', perm: 'settings' },
+      { id: 'promotions', label: 'Promotions', icon: 'fa-bullhorn', perm: 'settings' },
+      { id: 'backup', label: 'Backup & Audit Logs', icon: 'fa-database', perm: 'settings' }
+    ]
+  }
+];
+
+const ROUTES = {
+  dashboard: { title: 'Interactive BI Dashboard', file: './modules/dashboard.js', fn: 'renderDashboard' },
+  reports: { title: 'Report Center (16+)', file: './modules/reports.js', fn: 'renderReports' },
+  sales: { title: 'Sales Orders', file: './modules/sales.js', fn: 'renderSales' },
+  quotations: { title: 'Quotations', file: './modules/sales.js', fn: 'renderQuotations' },
+  deliveries: { title: 'Delivery & Waybill', file: './modules/deliveries.js', fn: 'renderDeliveries' },
+  'sales-returns': { title: 'Sales Returns', file: './modules/sales.js', fn: 'renderSalesReturns' },
+  customers: { title: 'Customers', file: './modules/customers.js', fn: 'renderCustomers' },
+  purchases: { title: 'Purchase Orders', file: './modules/purchases.js', fn: 'renderPurchases' },
+  'purchase-returns': { title: 'Purchase Returns', file: './modules/purchases.js', fn: 'renderPurchaseReturns' },
+  suppliers: { title: 'Suppliers', file: './modules/purchases.js', fn: 'renderSuppliers' },
+  products: { title: 'Products Setup', file: './modules/inventory.js', fn: 'renderProducts' },
+  'stock-list': { title: 'Stock & FIFO Valuation', file: './modules/inventory.js', fn: 'renderStockList' },
+  transfers: { title: 'Stock Transfer', file: './modules/inventory.js', fn: 'renderTransfers' },
+  adjustments: { title: 'Stock Adjustment', file: './modules/inventory.js', fn: 'renderAdjustments' },
+  serials: { title: 'Serial No., Warranty & Expiry', file: './modules/serials.js', fn: 'renderSerials' },
+  bom: { title: 'BOM Recipes & List', file: './modules/bom.js', fn: 'renderBOM', altFn: 'renderBom' },
+  'consign-in': { title: 'Consignment In (Vendor)', file: './modules/consignment.js', fn: 'renderConsignmentIn', tab: 'IN' },
+  'consign-out': { title: 'Consignment Out (Dealer)', file: './modules/consignment.js', fn: 'renderConsignmentOut', tab: 'OUT' },
+  cashbook: { title: 'Cashbook & Daily Closing', file: './modules/cashbook.js', fn: 'renderCashbook' },
+  payments: { title: 'A/R, A/P & Payments', file: './modules/accounts.js', fn: 'renderPayments' },
+  expenses: { title: 'Operating Expenses', file: './modules/accounts.js', fn: 'renderExpenses' },
+  company: { title: 'Company & Logo', file: './modules/settings.js', fn: 'renderCompanySettings', tab: 'company' },
+  users: { title: 'Users, Login & Rights', file: './modules/users-settings.js', fn: 'renderUsersSettings' },
+  categories: { title: '3-Layer Categories', file: './modules/settings.js', fn: 'renderCategoriesSettings', tab: 'categories' },
+  'exp-categories': { title: 'Expense Categories', file: './modules/settings.js', fn: 'renderExpenseCategories', tab: 'exp-categories' },
+  'pay-methods': { title: 'Payment Methods', file: './modules/settings.js', fn: 'renderPaymentMethods', tab: 'pay-methods' },
+  'tax-tiers': { title: 'Tax Tiers', file: './modules/settings.js', fn: 'renderTaxTiers', tab: 'tax-tiers' },
+  'pay-terms': { title: 'Payment Terms', file: './modules/settings.js', fn: 'renderPaymentTerms', tab: 'pay-terms' },
+  'price-tiers': { title: 'Price Tiers', file: './modules/settings.js', fn: 'renderPriceTiers', tab: 'price-tiers' },
+  warehouses: { title: 'Warehouses', file: './modules/settings.js', fn: 'renderWarehouses', tab: 'warehouses' },
+  promotions: { title: 'Promotions', file: './modules/settings.js', fn: 'renderPromotions', tab: 'promotions' },
+  backup: { title: 'Backup & Audit Logs', file: './modules/settings.js', fn: 'renderBackupAudit', tab: 'backup' }
+};
+
+let currentRoute = 'dashboard';
+let deferredInstallPrompt = null;
+
+function hasPerm(perm) {
+  const emp = window.ERP?.currentEmployee;
+  if (!emp) return true;
+  const perms = emp.permissions || [];
+  return perms.includes('all') || perms.includes(perm);
+}
+
+window.ERP = {
+  version: APP_VERSION,
+  currentEmployee: null,
+  pendingOrderExplosion: null,
+  hasPerm,
+  canEditDelete: () => {
+    const e = window.ERP.currentEmployee;
+    if (!e) return true;
+    return (e.permissions || []).includes('all') || e.canEditDelete === true;
+  },
+  canViewCost: () => {
+    const e = window.ERP.currentEmployee;
+    if (!e) return true;
+    return (e.permissions || []).includes('all') || e.viewCostPrice === true;
+  },
+  canViewMargin: () => {
+    const e = window.ERP.currentEmployee;
+    if (!e) return true;
+    return (e.permissions || []).includes('all') || e.viewGPMargin === true;
+  },
+  canViewPnL: () => {
+    const e = window.ERP.currentEmployee;
+    if (!e) return true;
+    return (e.permissions || []).includes('all') || e.viewPnL === true;
+  },
+  closeModal: () => Utils.closeModal(),
+  navigate: (route) => navigate(route),
+  refreshHeader: () => syncBrandAndCurrencies(),
+  openTelegramConfig: async () => {
+    const { TelegramAlert } = await import('./core/telegram.js');
+    await TelegramAlert.openConfigModal();
+  }
+};
+
+function getEl(...ids) {
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) return el;
+  }
+  return null;
+}
+
+function closeMobileSidebar() {
+  const sb = getEl('sidebar');
+  const ov = getEl('sidebar-overlay');
+  if (sb && window.innerWidth < 1024) sb.classList.add('-translate-x-full');
+  if (ov) ov.classList.add('hidden');
+}
+
+function renderSidebar() {
+  const nav = getEl('sidebar-nav', 'nav-menu');
+  if (!nav) return;
+
+  nav.innerHTML = MENU_GROUPS.map(g => {
+    const visibleItems = g.items.filter(it => hasPerm(it.perm));
+    if (!visibleItems.length) return '';
+    const isActiveGrp = visibleItems.some(it => it.id === currentRoute);
+    const isOpen = g.open || isActiveGrp;
+
+    return `
+      <div class="mb-1.5">
+        <button type="button" data-grp-toggle="${g.id}"
+          class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition ${isActiveGrp ? 'bg-blue-900/50 text-white border border-blue-500/40' : 'text-slate-300 hover:bg-slate-800/80'}">
+          <span class="flex items-center gap-2.5"><i class="fa-solid ${g.icon} w-4 text-center text-blue-400"></i>${g.label}</span>
+          <i class="fa-solid fa-chevron-down text-[10px] transition-transform ${isOpen ? '' : '-rotate-90'}"></i>
+        </button>
+        <div data-grp-body="${g.id}" class="mt-1 space-y-0.5 pl-3 ${isOpen ? '' : 'hidden'}">
+          ${visibleItems.map(it => {
+            const active = it.id === currentRoute;
+            return `
+              <button type="button" data-route="${it.id}"
+                class="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition ${active ? 'bg-blue-600 text-white font-bold shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-800/70'}">
+                <i class="fa-solid ${it.icon} w-4 text-center ${active ? 'text-white' : 'text-slate-500'}"></i>
+                <span class="truncate">${it.label}</span>
+              </button>`;
+          }).join('')}
+        </div>
+      </div>`;
+  }).join('');
+
+  nav.querySelectorAll('[data-grp-toggle]').forEach(btn => {
+    btn.onclick = () => {
+      const grp = MENU_GROUPS.find(x => x.id === btn.dataset.grpToggle);
+      if (grp) grp.open = !grp.open;
+      const body = nav.querySelector(`[data-grp-body="${btn.dataset.grpToggle}"]`);
+      if (body) body.classList.toggle('hidden');
+      const icon = btn.querySelector('.fa-chevron-down');
+      if (icon) icon.classList.toggle('-rotate-90');
+    };
+  });
+
+  nav.querySelectorAll('[data-route]').forEach(btn => {
+    btn.onclick = () => {
+      closeMobileSidebar();
+      navigate(btn.dataset.route);
+    };
+  });
+}
+
+async function navigate(routeId) {
+  // Telegram Alerts opens directly as a config modal without leaving current page
+  if (routeId === 'telegram') {
+    try {
+      const { TelegramAlert } = await import('./core/telegram.js');
+      await TelegramAlert.openConfigModal();
+    } catch (err) {
+      Utils.toast('Telegram module error: ' + err.message, 'error');
+    }
+    return;
+  }
+
+  const cfg = ROUTES[routeId] || ROUTES.dashboard;
+  const target = ROUTES[routeId] ? routeId : 'dashboard';
+  currentRoute = target;
+
+  const parent = MENU_GROUPS.find(g => g.items.some(i => i.id === target));
+  if (parent) parent.open = true;
+  renderSidebar();
+
+  const titleEl = getEl('page-title');
+  if (titleEl) titleEl.textContent = cfg.title;
+
+  const main = getEl('main-content', 'app-content', 'view-container');
+  if (!main) return;
+
+  main.innerHTML = `
+    <div class="card p-10 text-center text-slate-400 text-xs">
+      <i class="fa-solid fa-spinner fa-spin text-blue-600 text-lg mb-2"></i>
+      <div>Loading ${cfg.title}...</div>
+    </div>`;
+
+  try {
+    const mod = await import(cfg.file);
+    const renderFn = mod[cfg.fn] || (cfg.altFn && mod[cfg.altFn]) || mod.renderSettings || mod.renderConsignment || mod.default;
+    if (typeof renderFn !== 'function') {
+      throw new Error(`Export "${cfg.fn}" not found in ${cfg.file}`);
+    }
+    main.innerHTML = '';
+    if (cfg.tab && renderFn.length >= 2) await renderFn(main, cfg.tab);
+    else await renderFn(main);
+    DB.updateSyncBadge();
+  } catch (err) {
+    console.error('Module load error:', err);
+    main.innerHTML = `
+      <div class="card p-10 text-center text-rose-600 text-sm font-semibold">
+        Module error (${cfg.file}):${err.message}
+      </div>`;
+  }
+}
+
+async function syncBrandAndCurrencies() {
+  try {
+    const settingsList = await DB.getAll('settings');
+    const s = settingsList[0] || {};
+    const nameEl = getEl('brand-name', 'company-name');
+    const verEl = getEl('brand-version', 'app-version');
+    const logoEl = getEl('brand-logo', 'company-logo');
+
+    if (nameEl) nameEl.textContent = s.companyName || 'SmartBiz ERP';
+    if (verEl) verEl.textContent = APP_VERSION;
+    if (logoEl && s.logoUrl) {
+      if (logoEl.tagName === 'IMG') logoEl.src = s.logoUrl;
+      else logoEl.innerHTML = `<img src="${s.logoUrl}" class="w-full h-full object-contain rounded-lg" />`;
+    }
+
+    const curSel = getEl('currency-select', 'cur-select');
+    if (curSel && Array.isArray(s.currencies) && s.currencies.length) {
+      const prev = curSel.value || s.baseCurrency || 'MMK';
+      curSel.innerHTML = s.currencies.map(c => `<option value="${c.code}" ${c.code === prev ? 'selected' : ''}>${c.code}</option>`).join('');
+      if (Utils.setCurrencies) Utils.setCurrencies(s.currencies, s.baseCurrency);
+    }
+  } catch (_) {}
+}
+
+async function openGlobalSearch() {
+  const [products, sales, customers, deliveries, serials] = await Promise.all([
+    DB.getAll('products'), DB.getAll('sales'), DB.getAll('customers'),
+    DB.getAll('deliveries'), DB.getAll('serials')
+  ]);
+
+  Utils.openModal('Quick Search (Ctrl+K)', `
+    <div class="space-y-3">
+      <input id="gs-input" class="input-field text-sm" placeholder="Search SKU, Serial, Invoice, Customer, Waybill, or Menu..." autofocus />
+      <div id="gs-results" class="max-h-80 overflow-y-auto divide-y text-xs"></div>
+    </div>`, 'md');
+
+  const inp = document.getElementById('gs-input');
+  const box = document.getElementById('gs-results');
+
+  const runSearch = () => {
+    const q = inp.value.trim().toLowerCase();
+    const hits = [];
+
+    Object.entries(ROUTES).forEach(([id, r]) => {
+      if (!q || r.title.toLowerCase().includes(q) || id.includes(q)) {
+        hits.push({ badge: 'Menu', label: r.title, sub: id, route: id });
+      }
+    });
+
+    if (q) {
+      products.filter(p => `${p.sku} ${p.name}${p.barcode || ''}`.toLowerCase().includes(q)).slice(0, 5)
+        .forEach(p => hits.push({ badge: 'Product', label: p.name, sub: `${p.sku} •${Utils.formatMoney(p.price)}`, route: 'products' }));
+      serials.filter(s => `${s.serialNo}${s.batchNo || ''} ${s.productName \vert{}\vert{} ''}`.toLowerCase().includes(q)).slice(0, 5) .forEach(s => hits.push({ badge: 'Serial', label: s.serialNo, sub: `${s.productName} • ${s.status}`, route: 'serials' })); sales.filter(s => `${s.invoiceNo} ${s.customerName}`.toLowerCase().includes(q)).slice(0, 5) .forEach(s => hits.push({ badge: 'Sales', label: s.invoiceNo, sub: `${s.customerName} • ${Utils.formatMoney(s.grandTotal)}`, route: 'sales' })); customers.filter(c => `${c.name} ${c.phone \vert{}\vert{} ''}`.toLowerCase().includes(q)).slice(0, 5) .forEach(c => hits.push({ badge: 'Customer', label: c.name, sub: c.phone \vert{}\vert{} '-', route: 'customers' })); deliveries.filter(d => `${d.deliveryNo} ${d.trackingNo \vert{}\vert{} ''}${d.refDocNo || ''}`.toLowerCase().includes(q)).slice(0, 5)
+        .forEach(d => hits.push({ badge: 'Delivery', label: d.deliveryNo, sub: `${d.refDocNo \vert{}\vert{} '-'} •${d.status}`, route: 'deliveries' }));
+    }
+
+    box.innerHTML = !hits.length
+      ? '<div class="p-6 text-center text-slate-400">No matches found.</div>'
+      : hits.slice(0, 20).map((h, i) => `
+          <button type="button" data-gs-idx="${i}" class="w-full text-left px-3 py-2 hover:bg-blue-50 flex justify-between items-center gap-2">
+            <div><div class="font-bold text-slate-800">${h.label}</div><div class="text-[11px] text-slate-400">${h.sub}</div></div>
+            <span class="badge bg-slate-100 text-slate-600">${h.badge}</span>
+          </button>`).join('');
+
+    box.querySelectorAll('[data-gs-idx]').forEach(b => {
+      b.onclick = () => {
+        const hit = hits[Number(b.dataset.gsIdx)];
+        Utils.closeModal();
+        if (hit?.route) navigate(hit.route);
+      };
+    });
+  };
+
+  inp.oninput = runSearch;
+  runSearch();
+  setTimeout(() => inp.focus(), 50);
+}
+
+function bindTopbarAndPWA() {
+  const menuBtn = getEl('mobile-menu-btn', 'btn-menu');
+  const sb = getEl('sidebar');
+  const ov = getEl('sidebar-overlay');
+  if (menuBtn && sb) {
+    menuBtn.onclick = () => {
+      sb.classList.toggle('-translate-x-full');
+      if (ov) ov.classList.toggle('hidden');
+    };
+  }
+  if (ov) ov.onclick = closeMobileSidebar;
+
+  const syncBtn = getEl('btn-sync', 'sync-btn');
+  if (syncBtn) {
+    syncBtn.onclick = async () => {
+      try {
+        syncBtn.disabled = true;
+        const icon = syncBtn.querySelector('i');
+        if (icon) icon.classList.add('fa-spin');
+        await DB.forceSyncAll();
+        await syncBrandAndCurrencies();
+        await navigate(currentRoute);
+        Utils.toast('Synced latest data from Cloud!');
+      } catch (err) {
+        Utils.toast('Sync error: ' + err.message, 'error');
+      } finally {
+        syncBtn.disabled = false;
+        const icon = syncBtn.querySelector('i');
+        if (icon) icon.classList.remove('fa-spin');
+      }
+    };
+  }
+
+  const curSel = getEl('currency-select', 'cur-select');
+  if (curSel) {
+    curSel.onchange = () => {
+      if (Utils.setActiveCurrency) Utils.setActiveCurrency(curSel.value);
+      navigate(currentRoute);
+    };
+  }
+
+  const langBtn = getEl('btn-lang', 'lang-toggle');
+  if (langBtn) {
+    langBtn.onclick = () => {
+      const next = i18n.lang === 'my' ? 'en' : 'my';
+      if (i18n.setLang) i18n.setLang(next);
+      else i18n.lang = next;
+      langBtn.textContent = next === 'my' ? 'မြန်မာ' : 'EN';
+      navigate(currentRoute);
+    };
+  }
+
+  const searchBtn = getEl('btn-global-search', 'global-search-btn');
+  if (searchBtn) searchBtn.onclick = openGlobalSearch;
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openGlobalSearch();
+    }
+  });
+
+  const logoutBtn = getEl('btn-logout', 'logout-btn');
+  if (logoutBtn) {
+    logoutBtn.onclick = async () => {
+      if (!confirm('Sign out of SmartBiz ERP?')) return;
+      DB.clearCache();
+      if (Auth.logout) await Auth.logout();
+      window.location.reload();
+    };
+  }
+
+  const installBtn = getEl('btn-install-pwa', 'install-btn');
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (installBtn) installBtn.classList.remove('hidden');
+  });
+  if (installBtn) {
+    installBtn.onclick = async () => {
+      if (!deferredInstallPrompt) return Utils.toast('App is already installed or use Browser Menu → Install App', 'info');
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      installBtn.classList.add('hidden');
+    };
+  }
+}
+
+async function startApp(employee) {
+  window.ERP.currentEmployee = employee || {
+    name: 'Admin Owner', tier: 'Owner / Admin', permissions: ['all'],
+    allowedWarehouses: ['all'],
+    canEditDelete: true, viewCostPrice: true, viewPnL: true, viewGPMargin: true
+  };
+
+  const uName = getEl('user-name', 'sidebar-user-name');
+  const uRole = getEl('user-role', 'sidebar-user-role');
+  if (uName) uName.textContent = window.ERP.currentEmployee.name || window.ERP.currentEmployee.email || 'Admin';
+  if (uRole) uRole.textContent = window.ERP.currentEmployee.tier || 'Owner / Admin';
+
+  await syncBrandAndCurrencies();
+  bindTopbarAndPWA();
+
+  const firstRoute = hasPerm('dashboard')
+    ? 'dashboard'
+    : (MENU_GROUPS.flatMap(g => g.items).find(i => hasPerm(i.perm))?.id || 'dashboard');
+  await navigate(firstRoute);
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (Auth && typeof Auth.init === 'function') {
+    Auth.init((emp) => startApp(emp));
+  } else {
+    startApp(null);
+  }
+});
+// === END OF app.js ===
