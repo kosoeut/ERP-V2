@@ -1,6 +1,7 @@
 import { DB } from '../core/db.js';
 import { CashbookEngine } from '../core/cashbook-engine.js';
 import { Utils } from '../core/utils.js';
+import { ExcelTool } from '../core/excel.js';
 
 const canEdit = () => (window.ERP?.canEditDelete ? window.ERP.canEditDelete() : true);
 
@@ -10,6 +11,7 @@ export async function renderCashbook(container) {
     toDate: '',
     account: ''
   };
+  let latestLedger = [];
 
   container.innerHTML = `
     <div id="cb-kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4"></div>
@@ -34,6 +36,7 @@ export async function renderCashbook(container) {
       </div>
 
       <div class="flex flex-wrap gap-2">
+        <button id="cb-exp-excel" class="btn-secondary text-xs"><i class="fa-solid fa-file-excel text-emerald-600"></i> Export</button>
         <button id="cb-add-entry" class="btn-primary text-xs"><i class="fa-solid fa-plus"></i> Cash / Bank Entry</button>
         <button id="cb-transfer" class="btn-secondary text-xs"><i class="fa-solid fa-right-left text-blue-600"></i> Transfer</button>
         <button id="cb-closing" class="btn-secondary text-xs"><i class="fa-solid fa-clipboard-check text-emerald-600"></i> Daily Closing</button>
@@ -77,6 +80,7 @@ export async function renderCashbook(container) {
 
   const refresh = async () => {
     const data = await CashbookEngine.loadLedger(state);
+    latestLedger = data.ledger || [];
 
     const accSel = document.getElementById('cb-acc');
     const prevAcc = state.account;
@@ -169,6 +173,7 @@ export async function renderCashbook(container) {
             </div>`;
         }).join('');
 
+    Utils.enableTableSort?.(container);
     return data;
   };
 
@@ -181,6 +186,20 @@ export async function renderCashbook(container) {
     document.getElementById('cb-to').value = '';
     document.getElementById('cb-acc').value = '';
     refresh();
+  };
+
+  document.getElementById('cb-exp-excel').onclick = () => {
+    const rows = latestLedger.map(r => ({
+      Date: r.date,
+      RefNo: r.refNo,
+      Account: r.account,
+      Source: r.source,
+      Description: r.description,
+      CashIn: r.inAmt || 0,
+      CashOut: r.outAmt || 0,
+      RunningBalance: r.runningBalance || 0
+    }));
+    ExcelTool.exportJSON(rows, `Cashbook_${Utils.today()}.xlsx`, 'Cashbook');
   };
 
   document.getElementById('cb-add-entry').onclick = async () => {
