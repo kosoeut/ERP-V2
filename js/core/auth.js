@@ -1,5 +1,5 @@
-import { USE_FIREBASE, firebaseConfig, firebaseApp } from '../config/firebase-config.js';
-import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import * as fbCfg from '../config/firebase-config.js';
+import { initializeApp, getApps, deleteApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   signOut, onAuthStateChanged, sendPasswordResetEmail,
@@ -8,7 +8,12 @@ import {
 import { DB } from './db.js';
 import { Utils } from './utils.js';
 
-const auth = USE_FIREBASE && firebaseApp ? getAuth(firebaseApp) : null;
+const USE_FIREBASE = !!fbCfg.USE_FIREBASE;
+const primaryApp = fbCfg.firebaseApp || fbCfg.app || (getApps().length ? getApps()[0] : null);
+const firebaseConfig = fbCfg.firebaseConfig || fbCfg.config || primaryApp?.options || null;
+const auth = USE_FIREBASE
+  ? (fbCfg.firebaseAuth || fbCfg.auth || (primaryApp ? getAuth(primaryApp) : (firebaseConfig ? getAuth(initializeApp(firebaseConfig)) : null)))
+  : null;
 
 function showLoginUI(show) {
   const loginEl = document.getElementById('login-screen');
@@ -39,13 +44,13 @@ async function resolveEmployeeProfile(user) {
     return matched;
   }
 
-  // First-time owner bootstrap if employee list has no match yet
   return {
     id: user?.uid || 'owner_1',
     email: user?.email || 'admin@smartbiz.com',
     name: user?.displayName || user?.email || 'Admin Owner',
     tier: 'Owner / Admin',
     permissions: ['all'],
+    allowedWarehouses: ['all'],
     canEditDelete: true,
     viewCostPrice: true,
     viewPnL: true,
@@ -62,13 +67,12 @@ export const Auth = {
       showLoginUI(false);
       onAuthenticated({
         id: 'local_admin', name: 'Admin Owner', email: 'admin@local',
-        tier: 'Owner / Admin', permissions: ['all'],
+        tier: 'Owner / Admin', permissions: ['all'], allowedWarehouses: ['all'],
         canEditDelete: true, viewCostPrice: true, viewPnL: true, viewGPMargin: true, active: true
       });
       return;
     }
 
-    // Enforce session-only persistence (closes session when browser/tab closes)
     setPersistence(auth, browserSessionPersistence).catch(() => {});
 
     const form = document.getElementById('login-form');
@@ -135,9 +139,10 @@ export const Auth = {
   },
 
   async provisionUser(email, password) {
-    if (!USE_FIREBASE || !firebaseConfig) return false;
+    const cfg = firebaseConfig || auth?.app?.options;
+    if (!USE_FIREBASE || !cfg) return false;
     const tempName = `provision_${Date.now()}`;
-    const tempApp = initializeApp(firebaseConfig, tempName);
+    const tempApp = initializeApp(cfg, tempName);
     try {
       const tempAuth = getAuth(tempApp);
       await createUserWithEmailAndPassword(tempAuth, email, password);
