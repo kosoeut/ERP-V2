@@ -1,5 +1,8 @@
 import { DB } from '../core/db.js';
 import { Utils } from '../core/utils.js';
+import { BranchGuard } from '../core/branch-guard.js';
+import { CashbookEngine } from '../core/cashbook-engine.js';
+import { SerialEngine } from '../core/serial-engine.js';
 
 const canPnL = () => window.ERP?.canViewPnL ? window.ERP.canViewPnL() : false;
 const canMargin = () => window.ERP?.canViewMargin ? window.ERP.canViewMargin() : false;
@@ -24,11 +27,21 @@ function getFiscalRange(fyStartYear, quarter) {
 
 export async function renderDashboard(container) {
   destroyCharts();
-  const [sales, products, warehouses, categories, employees, deliveries, expenses, returns, consignments] = await Promise.all([
+  const [
+    rawSales, products, rawWarehouses, categories, employees,
+    deliveries, expenses, returns, consignments, cashData, serialAlerts
+  ] = await Promise.all([
     DB.getAll('sales'), DB.getAll('products'), DB.getAll('warehouses'),
     DB.getAll('productCategories'), DB.getAll('employees'), DB.getAll('deliveries'),
-    DB.getAll('expenses'), DB.getAll('returns'), DB.getAll('consignments')
+    DB.getAll('expenses'), DB.getAll('returns'), DB.getAll('consignments'),
+    CashbookEngine.loadLedger().catch(() => ({ summary: { grandBalance: 0 } })),
+    SerialEngine.getAlerts(30).catch(() => ({ expiredStock: [], expiringStock: [] }))
   ]);
+
+  const warehouses = BranchGuard.filterWarehouses ? BranchGuard.filterWarehouses(rawWarehouses) : rawWarehouses;
+  const sales = BranchGuard.filterRecords ? BranchGuard.filterRecords(rawSales) : rawSales;
+  const cashBalance = Number(cashData?.summary?.grandBalance || 0);
+  const expiryAlertCount = (serialAlerts?.expiredStock?.length || 0) + (serialAlerts?.expiringStock?.length || 0);
 
   const l1Cats = categories.filter(c => c.level === 1);
   const now = new Date();
@@ -57,8 +70,8 @@ export async function renderDashboard(container) {
             <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Start</label><input id="bi-st" type="date" class="input-field text-xs w-32" value="${biState.start}"></div>
             <div><label class="text-[10px] font-bold uppercase text-slate-400 block">End</label><input id="bi-en" type="date" class="input-field text-xs w-32" value="${biState.end}"></div>
           </div>
-          <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Location</label>
-            <select id="bi-wh" class="input-field text-xs w-36"><option value="">All Locations</option>${warehouses.map(w => `<option value="${w.id}">${w.name}</option>`).join('')}</select>
+          <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Location / Branch</label>
+            <select id="bi-wh" class="input-field text-xs w-36"><option value="">All Allowed Locations</option>${warehouses.map(w => `<option value="${w.id}">${w.name}</option>`).join('')}</select>
           </div>
           <div><label class="text-[10px] font-bold uppercase text-slate-400 block">Category (L1)</label>
             <select id="bi-cat" class="input-field text-xs w-36"><option value="">All Categories</option>${l1Cats.map(c => `<option value="${c.id}">${c.name}</option>`).join('')}</select>
@@ -67,16 +80,19 @@ export async function renderDashboard(container) {
             <select id="bi-emp" class="input-field text-xs w-32"><option value="">All Staff</option>${employees.map(e => `<option value="${e.id}">${e.name}</option>`).join('')}</select>
           </div>
         </div>
-        <div class="flex gap-1.5">
-          <button id="bi-reset" class="btn-secondary text-xs py-1.5"><i class="fa-solid fa-rotate-left"></i> Reset Filters</button>
-          <button onclick="window.ERP.navigate('sales')" class="btn-primary text-xs py-1.5"><i class="fa-solid fa-plus"></i> New SO</button>
+        <div class="flex flex-wrap gap-1.5">
+          <button id="bi-reset" class="btn-secondary text-xs py-1.5"><i class="fa-solid fa-rotate-left"></i> Reset</button>
+          <button onclick="window.ERP.navigate('sales')" class="btn-primary text-xs py-1.5"><i class="fa-solid fa-plus"></i> New Sales</button>
+          <button onclick="window.ERP.navigate('cashbook')" class="btn-secondary text-xs py-1.5"><i class="fa-solid fa-book-open text-blue-600"></i> Cashbook</button>
+          <button onclick="window.ERP.navigate('serials')" class="btn-secondary text-xs py-1.5"><i class="fa-solid fa-barcode text-indigo-600"></i> Serials</button>
+          <button onclick="window.ERP.navigate('telegram')" class="btn-secondary text-xs py-1.5"><i class="fa-solid fa-paper-plane text-sky-600"></i> Telegram</button>
         </div>
       </div>
 
       <div id="bi-chips" class="flex flex-wrap gap-1.5 items-center text-[11px]"></div>
     </div>
 
-    <div id="bi-kpis" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 mb-4"></div>
+    <div id="bi-kpis" class="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-4"></div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
       <div class="card p-4 lg:col-span-2">
@@ -203,6 +219,11 @@ export async function renderDashboard(container) {
           <p class="text-lg font-extrabold text-emerald-600 mt-0.5">${Utils.formatMoney(fSales.length ? netRev / fSales.length : 0)}</p>
           <p class="text-[10px] text-slate-400">Per Invoice</p>
         </div>`}
+      <div onclick="window.ERP.navigate('cashbook')" class="kpi-card interactive">
+        <p class="text-[11px] text-slate-500 font-semibold">Cash &amp; Bank Balance</p>
+        <p class="text-lg font-extrabold ${cashBalance >= 0 ? 'text-emerald-600' : 'text-rose-600'} mt-0.5">${Utils.formatMoney(cashBalance)}</p>
+        <p class="text-[10px] text-slate-400">Open Cashbook →</p>
+      </div>
       <div id="kpi-due" class="kpi-card interactive ${biState.payStatus === 'DUE' ? 'active-filter' : ''}">
         <p class="text-[11px] text-slate-500 font-semibold">A/R Balance Due</p>
         <p class="text-lg font-extrabold text-amber-600 mt-0.5">${Utils.formatMoney(arDue)}</p>
@@ -217,6 +238,11 @@ export async function renderDashboard(container) {
         <p class="text-[11px] text-slate-500 font-semibold">Low Stock SKUs</p>
         <p class="text-lg font-extrabold text-rose-600 mt-0.5">${lowStockCnt}</p>
         <p class="text-[10px] text-slate-400">Needs restock →</p>
+      </div>
+      <div onclick="window.ERP.navigate('serials')" class="kpi-card interactive">
+        <p class="text-[11px] text-slate-500 font-semibold">Expiry Alerts (&le;30d)</p>
+        <p class="text-lg font-extrabold ${expiryAlertCount > 0 ? 'text-amber-600' : 'text-emerald-600'} mt-0.5">${expiryAlertCount}</p>
+        <p class="text-[10px] text-slate-400">Serials &amp; Warranty →</p>
       </div>
       <div onclick="window.ERP.navigate('consign-out')" class="kpi-card interactive">
         <p class="text-[11px] text-slate-500 font-semibold">Open Consignments</p>
