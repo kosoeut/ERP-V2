@@ -128,23 +128,19 @@ window.ERP = {
   hasPerm,
   canEditDelete: () => {
     const e = window.ERP.currentEmployee;
-    if (!e) return true;
-    return (e.permissions || []).includes('all') || e.canEditDelete === true;
+    return !e || (e.permissions || []).includes('all') || e.canEditDelete === true;
   },
   canViewCost: () => {
     const e = window.ERP.currentEmployee;
-    if (!e) return true;
-    return (e.permissions || []).includes('all') || e.viewCostPrice === true;
+    return !e || (e.permissions || []).includes('all') || e.viewCostPrice === true;
   },
   canViewMargin: () => {
     const e = window.ERP.currentEmployee;
-    if (!e) return true;
-    return (e.permissions || []).includes('all') || e.viewGPMargin === true;
+    return !e || (e.permissions || []).includes('all') || e.viewGPMargin === true;
   },
   canViewPnL: () => {
     const e = window.ERP.currentEmployee;
-    if (!e) return true;
-    return (e.permissions || []).includes('all') || e.viewPnL === true;
+    return !e || (e.permissions || []).includes('all') || e.viewPnL === true;
   },
   closeModal: () => Utils.closeModal(),
   navigate: (route) => navigate(route),
@@ -174,38 +170,47 @@ function renderSidebar() {
   const nav = getEl('sidebar-nav', 'nav-menu');
   if (!nav) return;
 
-  nav.innerHTML = MENU_GROUPS.map(g => {
+  const htmlParts = [];
+  for (const g of MENU_GROUPS) {
     const visibleItems = g.items.filter(it => hasPerm(it.perm));
-    if (!visibleItems.length) return '';
+    if (!visibleItems.length) continue;
+
     const isActiveGrp = visibleItems.some(it => it.id === currentRoute);
     const isOpen = g.open || isActiveGrp;
+    const grpBtnCls = isActiveGrp
+      ? 'bg-blue-900/50 text-white border border-blue-500/40'
+      : 'text-slate-300 hover:bg-slate-800/80';
 
-    return `
-      <div class="mb-1.5">
-        <button type="button" data-grp-toggle="${g.id}"
-          class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition ${isActiveGrp ? 'bg-blue-900/50 text-white border border-blue-500/40' : 'text-slate-300 hover:bg-slate-800/80'}">
-          <span class="flex items-center gap-2.5"><i class="fa-solid ${g.icon} w-4 text-center text-blue-400"></i>${g.label}</span>
-          <i class="fa-solid fa-chevron-down text-[10px] transition-transform ${isOpen ? '' : '-rotate-90'}"></i>
-        </button>
-        <div data-grp-body="${g.id}" class="mt-1 space-y-0.5 pl-3 ${isOpen ? '' : 'hidden'}">
-          ${visibleItems.map(it => {
-            const active = it.id === currentRoute;
-            return `
-              <button type="button" data-route="${it.id}"
-                class="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition ${active ? 'bg-blue-600 text-white font-bold shadow-sm' : 'text-slate-400 hover:text-white hover:bg-slate-800/70'}">
-                <i class="fa-solid ${it.icon} w-4 text-center ${active ? 'text-white' : 'text-slate-500'}"></i>
-                <span class="truncate">${it.label}</span>
-              </button>`;
-          }).join('')}
-        </div>
-      </div>`;
-  }).join('');
+    const itemsHtml = visibleItems.map(it => {
+      const active = it.id === currentRoute;
+      const btnCls = active
+        ? 'bg-blue-600 text-white font-bold shadow-sm'
+        : 'text-slate-400 hover:text-white hover:bg-slate-800/70';
+      const icoCls = active ? 'text-white' : 'text-slate-500';
+      return '<button type="button" data-route="' + it.id + '" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition ' + btnCls + '">'
+        + '<i class="fa-solid ' + it.icon + ' w-4 text-center ' + icoCls + '"></i>'
+        + '<span class="truncate">' + it.label + '</span></button>';
+    }).join('');
+
+    htmlParts.push(
+      '<div class="mb-1.5">'
+      + '<button type="button" data-grp-toggle="' + g.id + '" class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition ' + grpBtnCls + '">'
+      + '<span class="flex items-center gap-2.5"><i class="fa-solid ' + g.icon + ' w-4 text-center text-blue-400"></i>' + g.label + '</span>'
+      + '<i class="fa-solid fa-chevron-down text-[10px] transition-transform ' + (isOpen ? '' : '-rotate-90') + '"></i>'
+      + '</button>'
+      + '<div data-grp-body="' + g.id + '" class="mt-1 space-y-0.5 pl-3 ' + (isOpen ? '' : 'hidden') + '">'
+      + itemsHtml
+      + '</div></div>'
+    );
+  }
+
+  nav.innerHTML = htmlParts.join('');
 
   nav.querySelectorAll('[data-grp-toggle]').forEach(btn => {
     btn.onclick = () => {
       const grp = MENU_GROUPS.find(x => x.id === btn.dataset.grpToggle);
       if (grp) grp.open = !grp.open;
-      const body = nav.querySelector(`[data-grp-body="${btn.dataset.grpToggle}"]`);
+      const body = nav.querySelector('[data-grp-body="' + btn.dataset.grpToggle + '"]');
       if (body) body.classList.toggle('hidden');
       const icon = btn.querySelector('.fa-chevron-down');
       if (icon) icon.classList.toggle('-rotate-90');
@@ -221,7 +226,6 @@ function renderSidebar() {
 }
 
 async function navigate(routeId) {
-  // Telegram Alerts opens directly as a config modal without leaving current page
   if (routeId === 'telegram') {
     try {
       const { TelegramAlert } = await import('./core/telegram.js');
@@ -232,8 +236,8 @@ async function navigate(routeId) {
     return;
   }
 
-  const cfg = ROUTES[routeId] || ROUTES.dashboard;
   const target = ROUTES[routeId] ? routeId : 'dashboard';
+  const cfg = ROUTES[target];
   currentRoute = target;
 
   const parent = MENU_GROUPS.find(g => g.items.some(i => i.id === target));
@@ -246,17 +250,15 @@ async function navigate(routeId) {
   const main = getEl('main-content', 'app-content', 'view-container');
   if (!main) return;
 
-  main.innerHTML = `
-    <div class="card p-10 text-center text-slate-400 text-xs">
-      <i class="fa-solid fa-spinner fa-spin text-blue-600 text-lg mb-2"></i>
-      <div>Loading ${cfg.title}...</div>
-    </div>`;
+  main.innerHTML = '<div class="card p-10 text-center text-slate-400 text-xs">'
+    + '<i class="fa-solid fa-spinner fa-spin text-blue-600 text-lg mb-2"></i>'
+    + '<div>Loading ' + cfg.title + '...</div></div>';
 
   try {
     const mod = await import(cfg.file);
     const renderFn = mod[cfg.fn] || (cfg.altFn && mod[cfg.altFn]) || mod.renderSettings || mod.renderConsignment || mod.default;
     if (typeof renderFn !== 'function') {
-      throw new Error(`Export "${cfg.fn}" not found in ${cfg.file}`);
+      throw new Error('Export "' + cfg.fn + '" not found in ' + cfg.file);
     }
     main.innerHTML = '';
     if (cfg.tab && renderFn.length >= 2) await renderFn(main, cfg.tab);
@@ -264,10 +266,8 @@ async function navigate(routeId) {
     DB.updateSyncBadge();
   } catch (err) {
     console.error('Module load error:', err);
-    main.innerHTML = `
-      <div class="card p-10 text-center text-rose-600 text-sm font-semibold">
-        Module error (${cfg.file}):${err.message}
-      </div>`;
+    main.innerHTML = '<div class="card p-10 text-center text-rose-600 text-sm font-semibold">'
+      + 'Module error (' + cfg.file + '): ' + err.message + '</div>';
   }
 }
 
@@ -283,13 +283,15 @@ async function syncBrandAndCurrencies() {
     if (verEl) verEl.textContent = APP_VERSION;
     if (logoEl && s.logoUrl) {
       if (logoEl.tagName === 'IMG') logoEl.src = s.logoUrl;
-      else logoEl.innerHTML = `<img src="${s.logoUrl}" class="w-full h-full object-contain rounded-lg" />`;
+      else logoEl.innerHTML = '<img src="' + s.logoUrl + '" class="w-full h-full object-contain rounded-lg" />';
     }
 
     const curSel = getEl('currency-select', 'cur-select');
     if (curSel && Array.isArray(s.currencies) && s.currencies.length) {
       const prev = curSel.value || s.baseCurrency || 'MMK';
-      curSel.innerHTML = s.currencies.map(c => `<option value="${c.code}" ${c.code === prev ? 'selected' : ''}>${c.code}</option>`).join('');
+      curSel.innerHTML = s.currencies.map(c =>
+        '<option value="' + c.code + '"' + (c.code === prev ? ' selected' : '') + '>' + c.code + '</option>'
+      ).join('');
       if (Utils.setCurrencies) Utils.setCurrencies(s.currencies, s.baseCurrency);
     }
   } catch (_) {}
@@ -301,45 +303,56 @@ async function openGlobalSearch() {
     DB.getAll('deliveries'), DB.getAll('serials')
   ]);
 
-  Utils.openModal('Quick Search (Ctrl+K)', `
-    <div class="space-y-3">
-      <input id="gs-input" class="input-field text-sm" placeholder="Search SKU, Serial, Invoice, Customer, Waybill, or Menu..." autofocus />
-      <div id="gs-results" class="max-h-80 overflow-y-auto divide-y text-xs"></div>
-    </div>`, 'md');
+  Utils.openModal('Quick Search (Ctrl+K)',
+    '<div class="space-y-3">'
+    + '<input id="gs-input" class="input-field text-sm" placeholder="Search SKU, Serial, Invoice, Customer, Waybill, or Menu..." autofocus />'
+    + '<div id="gs-results" class="max-h-80 overflow-y-auto divide-y text-xs"></div>'
+    + '</div>', 'md');
 
   const inp = document.getElementById('gs-input');
   const box = document.getElementById('gs-results');
 
   const runSearch = () => {
     const q = inp.value.trim().toLowerCase();
+    const has = (...vals) => vals.join(' ').toLowerCase().includes(q);
     const hits = [];
 
     Object.entries(ROUTES).forEach(([id, r]) => {
-      if (!q || r.title.toLowerCase().includes(q) || id.includes(q)) {
+      if (!q || has(r.title, id)) {
         hits.push({ badge: 'Menu', label: r.title, sub: id, route: id });
       }
     });
 
     if (q) {
-      products.filter(p => `${p.sku} ${p.name}${p.barcode || ''}`.toLowerCase().includes(q)).slice(0, 5)
-        .forEach(p => hits.push({ badge: 'Product', label: p.name, sub: `${p.sku} •${Utils.formatMoney(p.price)}`, route: 'products' }));
-      serials.filter(s => `${s.serialNo}${s.batchNo || ''} ${s.productName \vert{}\vert{} ''}`.toLowerCase().includes(q)).slice(0, 5) .forEach(s => hits.push({ badge: 'Serial', label: s.serialNo, sub: `${s.productName} • ${s.status}`, route: 'serials' })); sales.filter(s => `${s.invoiceNo} ${s.customerName}`.toLowerCase().includes(q)).slice(0, 5) .forEach(s => hits.push({ badge: 'Sales', label: s.invoiceNo, sub: `${s.customerName} • ${Utils.formatMoney(s.grandTotal)}`, route: 'sales' })); customers.filter(c => `${c.name} ${c.phone \vert{}\vert{} ''}`.toLowerCase().includes(q)).slice(0, 5) .forEach(c => hits.push({ badge: 'Customer', label: c.name, sub: c.phone \vert{}\vert{} '-', route: 'customers' })); deliveries.filter(d => `${d.deliveryNo} ${d.trackingNo \vert{}\vert{} ''}${d.refDocNo || ''}`.toLowerCase().includes(q)).slice(0, 5)
-        .forEach(d => hits.push({ badge: 'Delivery', label: d.deliveryNo, sub: `${d.refDocNo \vert{}\vert{} '-'} •${d.status}`, route: 'deliveries' }));
+      products.filter(p => has(p.sku, p.name, p.barcode)).slice(0, 5)
+        .forEach(p => hits.push({ badge: 'Product', label: p.name, sub: (p.sku || '') + ' • ' + Utils.formatMoney(p.price), route: 'products' }));
+      serials.filter(s => has(s.serialNo, s.batchNo, s.productName)).slice(0, 5)
+        .forEach(s => hits.push({ badge: 'Serial', label: s.serialNo, sub: (s.productName || '') + ' • ' + (s.status || ''), route: 'serials' }));
+      sales.filter(s => has(s.invoiceNo, s.customerName)).slice(0, 5)
+        .forEach(s => hits.push({ badge: 'Sales', label: s.invoiceNo, sub: (s.customerName || '') + ' • ' + Utils.formatMoney(s.grandTotal), route: 'sales' }));
+      customers.filter(c => has(c.name, c.phone)).slice(0, 5)
+        .forEach(c => hits.push({ badge: 'Customer', label: c.name, sub: c.phone || '-', route: 'customers' }));
+      deliveries.filter(d => has(d.deliveryNo, d.trackingNo, d.refDocNo)).slice(0, 5)
+        .forEach(d => hits.push({ badge: 'Delivery', label: d.deliveryNo, sub: (d.refDocNo || '-') + ' • ' + (d.status || ''), route: 'deliveries' }));
     }
 
-    box.innerHTML = !hits.length
-      ? '<div class="p-6 text-center text-slate-400">No matches found.</div>'
-      : hits.slice(0, 20).map((h, i) => `
-          <button type="button" data-gs-idx="${i}" class="w-full text-left px-3 py-2 hover:bg-blue-50 flex justify-between items-center gap-2">
-            <div><div class="font-bold text-slate-800">${h.label}</div><div class="text-[11px] text-slate-400">${h.sub}</div></div>
-            <span class="badge bg-slate-100 text-slate-600">${h.badge}</span>
-          </button>`).join('');
+    if (!hits.length) {
+      box.innerHTML = '<div class="p-6 text-center text-slate-400">No matches found.</div>';
+      return;
+    }
+
+    box.innerHTML = hits.slice(0, 20).map((h, i) =>
+      '<button type="button" data-gs-idx="' + i + '" class="w-full text-left px-3 py-2 hover:bg-blue-50 flex justify-between items-center gap-2">'
+      + '<div><div class="font-bold text-slate-800">' + h.label + '</div>'
+      + '<div class="text-[11px] text-slate-400">' + h.sub + '</div></div>'
+      + '<span class="badge bg-slate-100 text-slate-600">' + h.badge + '</span></button>'
+    ).join('');
 
     box.querySelectorAll('[data-gs-idx]').forEach(b => {
       b.onclick = () => {
         const hit = hits[Number(b.dataset.gsIdx)];
         Utils.closeModal();
-        if (hit?.route) navigate(hit.route);
+        if (hit && hit.route) navigate(hit.route);
       };
     });
   };
