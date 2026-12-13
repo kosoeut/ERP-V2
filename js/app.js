@@ -63,6 +63,7 @@ const MENU_GROUPS = [
     items: [
       { id: 'company', en: 'Company & Logo', my: 'ကုမ္ပဏီ နှင့် လိုဂို', icon: 'fa-building', perm: 'settings' },
       { id: 'users', en: 'Users, Login & Rights', my: 'အသုံးပြုသူ နှင့် ခွင့်ပြုချက်', icon: 'fa-user-shield', perm: 'settings' },
+      { id: 'telegram', en: 'Telegram Bot Alerts', my: 'Telegram အသိပေးချက်', icon: 'fa-paper-plane', perm: 'settings' },
       { id: 'categories', en: '3-Layer Categories', my: 'ကုန်ပစ္စည်းအမျိုးအစား (၃ ဆင့်)', icon: 'fa-sitemap', perm: 'settings' },
       { id: 'exp-categories', en: 'Expense Categories', my: 'အသုံးစရိတ်အမျိုးအစား', icon: 'fa-tags', perm: 'settings' },
       { id: 'pay-methods', en: 'Payment Methods', my: 'ငွေပေးချေမှုနည်းလမ်း', icon: 'fa-credit-card', perm: 'settings' },
@@ -104,6 +105,7 @@ const ROUTES = {
   expenses: { en: 'Operating Expenses', my: 'အသုံးစရိတ်များ', file: './modules/accounts.js', fn: 'renderExpenses' },
   company: { en: 'Company & Logo', my: 'ကုမ္ပဏီ နှင့် လိုဂို', file: './modules/settings.js', fn: 'renderCompanySettings', tab: 'company' },
   users: { en: 'Users, Login & Rights', my: 'အသုံးပြုသူ နှင့် ခွင့်ပြုချက်', file: './modules/settings.js', fn: 'renderUsersTab', tab: 'users' },
+  telegram: { en: 'Telegram Bot Alerts', my: 'Telegram အသိပေးချက်', file: './modules/settings.js', fn: 'renderTelegramSettings', tab: 'telegram' },
   categories: { en: '3-Layer Categories', my: 'ကုန်ပစ္စည်းအမျိုးအစား (၃ ဆင့်)', file: './modules/settings.js', fn: 'renderCategoriesSettings', tab: 'categories' },
   'exp-categories': { en: 'Expense Categories', my: 'အသုံးစရိတ်အမျိုးအစား', file: './modules/settings.js', fn: 'renderExpenseCategories', tab: 'exp_cats' },
   'pay-methods': { en: 'Payment Methods', my: 'ငွေပေးချေမှုနည်းလမ်း', file: './modules/settings.js', fn: 'renderPaymentMethods', tab: 'payments' },
@@ -137,13 +139,53 @@ function hasPerm(perm) {
   return perms.includes('all') || perms.includes(perm);
 }
 
-function forceCloseModal() {
-  try { Utils.closeModal?.(); } catch (_) {}
-  const modal = document.getElementById('app-modal');
-  if (modal) {
-    modal.classList.add('hidden');
-    modal.classList.remove('flex');
+function stopCameraStreams(root = document) {
+  try {
+    root.querySelectorAll('video').forEach(v => {
+      try {
+        const stream = v.srcObject;
+        if (stream && typeof stream.getTracks === 'function') {
+          stream.getTracks().forEach(t => t.stop());
+        }
+        v.srcObject = null;
+      } catch (_) {}
+    });
+  } catch (_) {}
+}
+
+async function stopScannerSafe() {
+  stopCameraStreams(document);
+  try {
+    const mod = await import('./core/scanner.js');
+    if (mod?.Scanner?.stop) await mod.Scanner.stop();
+    else if (mod?.Scanner?.close) await mod.Scanner.close();
+  } catch (_) {}
+}
+
+function hideModalElement(el) {
+  if (!el) return;
+  stopCameraStreams(el);
+  el.classList.add('hidden');
+  el.classList.remove('flex');
+}
+
+function forceCloseModal(specificModal = null) {
+  if (specificModal) {
+    hideModalElement(specificModal);
+    if (/scan|qr|barcode/i.test(specificModal.id || specificModal.textContent || '')) {
+      stopScannerSafe();
+    }
+    if (specificModal.id === 'app-modal') {
+      try { Utils.closeModal?.(); } catch (_) {}
+    }
+    return;
   }
+
+  try { Utils.closeModal?.(); } catch (_) {}
+  ['app-modal', 'scanner-modal', 'qr-modal', 'barcode-modal'].forEach(id => {
+    hideModalElement(document.getElementById(id));
+  });
+  stopScannerSafe();
 }
 
 window.ERP = {
@@ -167,7 +209,7 @@ window.ERP = {
     const e = window.ERP.currentEmployee;
     return !e || (e.permissions || []).includes('all') || e.viewPnL === true;
   },
-  closeModal: forceCloseModal,
+  closeModal: () => forceCloseModal(),
   navigate: (route) => navigate(route),
   refreshHeader: () => syncBrandAndCurrencies(),
   reloadHeader: () => syncBrandAndCurrencies()
@@ -557,26 +599,44 @@ function applyLanguage(nextLang) {
   if (langBtn) langBtn.textContent = nextLang === 'my' ? 'မြန်မာ' : 'EN';
 }
 
+function findEnclosingModal(el) {
+  let cur = el;
+  while (cur && cur !== document.body) {
+    const id = cur.id || '';
+    if (
+      id === 'app-modal' ||
+      /modal|scanner/i.test(id) ||
+      (cur.classList?.contains('fixed') && cur.classList?.contains('inset-0') && id !== 'auth-screen' && id !== 'sidebar-overlay')
+    ) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 function bindGlobalModalClose() {
   if (document.body.dataset.modalCloseBound) return;
   document.body.dataset.modalCloseBound = '1';
 
   document.addEventListener('click', (e) => {
-    const modal = document.getElementById('app-modal');
-    if (!modal || modal.classList.contains('hidden')) return;
-
-    if (e.target === modal) {
-      forceCloseModal();
+    // 1. Clicking backdrop of any open modal (including scanner-modal)
+    const directModal = findEnclosingModal(e.target);
+    if (directModal && e.target === directModal && !directModal.classList.contains('hidden')) {
+      forceCloseModal(directModal);
       return;
     }
 
+    // 2. Clicking X / Close button inside any modal or scanner dialog
     const btn = e.target.closest('button, [data-close-modal]');
-    if (!btn || !modal.contains(btn)) return;
+    if (!btn) return;
 
+    const modal = findEnclosingModal(btn);
+    if (!modal || modal.classList.contains('hidden')) return;
+
+    const idStr = btn.id || '';
     const isCloseBtn =
-      btn.id === 'modal-close' ||
-      btn.id === 'app-modal-close' ||
-      btn.id === 'btn-close-modal' ||
+      /close/i.test(idStr) ||
       btn.hasAttribute('data-close-modal') ||
       btn.classList.contains('modal-close') ||
       !!btn.querySelector('.fa-xmark, .fa-times, .fa-close') ||
@@ -584,12 +644,18 @@ function bindGlobalModalClose() {
 
     if (isCloseBtn) {
       e.preventDefault();
-      forceCloseModal();
+      forceCloseModal(modal);
     }
-  });
+  }, true);
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') forceCloseModal();
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.fixed.inset-0:not(.hidden)').forEach(m => {
+        if (m.id !== 'auth-screen' && m.id !== 'sidebar-overlay') {
+          forceCloseModal(m);
+        }
+      });
+    }
   });
 }
 
