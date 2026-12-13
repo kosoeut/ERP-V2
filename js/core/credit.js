@@ -86,4 +86,6 @@ export const CreditEngine = {
     };
   }
 };
+
+export const CreditGuard = CreditEngine;
 // === END OF credit.js ===
