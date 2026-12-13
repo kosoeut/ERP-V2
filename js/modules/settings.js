@@ -5,6 +5,7 @@ import { Utils } from '../core/utils.js';
 import { ExcelTool } from '../core/excel.js';
 import { BackupTool } from '../core/backup.js';
 import { Audit } from '../core/audit.js';
+import { TelegramAlert } from '../core/telegram.js';
 
 const ALL_PERMS = [
   'dashboard', 'reports', 'sales', 'quotations', 'deliveries', 'customers',
@@ -33,6 +34,7 @@ export async function renderSettings(container, initialTab = 'company') {
   const TABS = [
     { id: 'company', label: i18n.t('set_company') || 'Company', icon: 'fa-building' },
     { id: 'users', label: i18n.t('set_users') || 'Users', icon: 'fa-user-shield' },
+    { id: 'telegram', label: i18n.t('set_telegram') || 'Telegram', icon: 'fa-paper-plane' },
     { id: 'categories', label: i18n.t('set_categories') || 'Categories', icon: 'fa-sitemap' },
     { id: 'exp_cats', label: i18n.t('set_exp_cats') || 'Exp. Categories', icon: 'fa-folder-tree' },
     { id: 'payments', label: i18n.t('set_payments') || 'Payments', icon: 'fa-credit-card' },
@@ -225,7 +227,7 @@ export async function renderSettings(container, initialTab = 'company') {
               <label class="flex items-center gap-1.5 font-semibold text-blue-700"><input id="u-wh-all" type="checkbox" ${isAllWh ? 'checked' : ''}> All Branches</label>
             </div>
             <div id="u-wh-list" class="grid grid-cols-2 md:grid-cols-3 gap-1.5 ${isAllWh ? 'opacity-50' : ''}">
-              ${warehouses.map(w => `<label class="flex items-center gap-1.5 bg-white border rounded px-2 py-1"><input type="checkbox" name="uwh" value="${w.id}" ${!isAllWh && allowedWh.includes(String(w.id)) ? 'checked' : ''} ${isAllWh ? 'disabled' : ''}> <span class="truncate">${w.name}</span></label>`).join('')}
+              ${warehouses.map(w => `<label class="flex items-center gap-1.5 bg-white border rounded px-2 py-1"><input type="checkbox" name="uwh" value="${w.id}" ${isAllWh || allowedWh.includes(String(w.id)) ? 'checked' : ''} ${isAllWh ? 'disabled' : ''}> <span class="truncate">${w.name}</span></label>`).join('')}
             </div>
           </div>
 
@@ -259,7 +261,10 @@ export async function renderSettings(container, initialTab = 'company') {
       whAllChk.onchange = () => {
         const dis = whAllChk.checked;
         whListEl.classList.toggle('opacity-50', dis);
-        whListEl.querySelectorAll('input[name="uwh"]').forEach(c => { c.disabled = dis; });
+        whListEl.querySelectorAll('input[name="uwh"]').forEach(c => {
+          c.checked = dis ? true : c.checked;
+          c.disabled = dis;
+        });
       };
 
       const allChk = document.getElementById('u-all');
@@ -338,6 +343,62 @@ export async function renderSettings(container, initialTab = 'company') {
     });
     panel.querySelectorAll('[data-ed-u]').forEach(b => b.onclick = () => openUserModal(employees.find(x => x.id === b.dataset.edU)));
     panel.querySelectorAll('[data-dl-u]').forEach(b => b.onclick = async () => { if (confirm('Delete user profile?')) { await DB.remove('employees', b.dataset.dlU); renderSettings(container, 'users'); } });
+  }
+
+  // 2B. TELEGRAM BOT ALERTS (WITH TOP TAB BAR INTACT)
+  else if (initialTab === 'telegram') {
+    const cfg = await TelegramAlert.getConfig();
+    panel.innerHTML = `
+      <form id="f-tg-tab" class="card p-5 max-w-2xl space-y-4 text-xs">
+        <div class="border-b pb-2">
+          <h3 class="font-bold text-base"><i class="fa-solid fa-paper-plane text-sky-600 mr-1.5"></i>Telegram Bot Alerts</h3>
+          <p class="text-slate-500 mt-0.5">Receive instant notifications for new sales, low stock, and daily cash closing.</p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div><label class="font-semibold block mb-1">Bot Token</label><input name="botToken" value="${cfg.botToken}" class="input-field font-mono" placeholder="123456789:ABCdef..." /></div>
+          <div><label class="font-semibold block mb-1">Chat ID / Group ID</label><input name="chatId" value="${cfg.chatId}" class="input-field font-mono" placeholder="-1001234567890" /></div>
+        </div>
+        <div class="p-3 bg-slate-50 rounded-xl border space-y-2 font-semibold">
+          <label class="flex items-center gap-2"><input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} /> Enable Telegram Notifications</label>
+          <label class="flex items-center gap-2"><input type="checkbox" name="onNewSale" ${cfg.onNewSale ? 'checked' : ''} /> Alert on New Sales Order</label>
+          <label class="flex items-center gap-2"><input type="checkbox" name="onLowStock" ${cfg.onLowStock ? 'checked' : ''} /> Alert on Low Stock</label>
+          <label class="flex items-center gap-2"><input type="checkbox" name="onDailyClosing" ${cfg.onDailyClosing ? 'checked' : ''} /> Alert on Daily Cash Closing</label>
+        </div>
+        <div class="flex flex-wrap gap-2 pt-1">
+          <button type="submit" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Save Telegram Settings</button>
+          <button type="button" id="btn-tg-test" class="btn-secondary"><i class="fa-solid fa-paper-plane text-sky-600"></i> Send Test Message</button>
+        </div>
+      </form>
+    `;
+
+    const form = document.getElementById('f-tg-tab');
+    const readTg = () => {
+      const fd = new FormData(form);
+      return {
+        botToken: String(fd.get('botToken') || '').trim(),
+        chatId: String(fd.get('chatId') || '').trim(),
+        enabled: fd.get('enabled') === 'on',
+        onNewSale: fd.get('onNewSale') === 'on',
+        onLowStock: fd.get('onLowStock') === 'on',
+        onDailyClosing: fd.get('onDailyClosing') === 'on'
+      };
+    };
+
+    document.getElementById('btn-tg-test').onclick = async () => {
+      try {
+        await TelegramAlert.sendMessage(`<b>SmartBiz ERP v2.0</b>\nTest alert at ${new Date().toLocaleString()}.`, { ...readTg(), enabled: true });
+        Utils.toast('Test message sent to Telegram!');
+      } catch (err) {
+        Utils.toast('Telegram test failed: ' + err.message, 'error');
+      }
+    };
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      await TelegramAlert.saveConfig(readTg());
+      await Audit.log('TELEGRAM_UPDATED', 'settings', 'Updated Telegram Bot alert settings');
+      Utils.toast('Telegram settings saved!');
+    };
   }
 
   // 3. 3-LAYER PRODUCT CATEGORY SETUP
@@ -822,6 +883,7 @@ function renderSimpleCrud(panel, { title, col, list, tab, container, columns, ro
 // Route exports for v2.0 sidebar navigation
 export const renderCompanySettings = (c) => renderSettings(c, 'company');
 export const renderUsersTab = (c) => renderSettings(c, 'users');
+export const renderTelegramSettings = (c) => renderSettings(c, 'telegram');
 export const renderCategoriesSettings = (c) => renderSettings(c, 'categories');
 export const renderExpenseCategories = (c) => renderSettings(c, 'exp_cats');
 export const renderPaymentMethods = (c) => renderSettings(c, 'payments');
