@@ -4,121 +4,146 @@ import { i18n } from './core/i18n.js';
 import { Utils } from './core/utils.js';
 
 const APP_VERSION = 'v2.0 Cloud';
+const BRAND_CACHE_KEY = 'smartbiz_brand_cache';
 
 const MENU_GROUPS = [
   {
-    id: 'grp-overview', label: 'Overview & BI', icon: 'fa-chart-pie', open: true,
+    id: 'grp-overview', en: 'Overview & BI', my: 'ခြုံငုံသုံးသပ်ချက် & BI', icon: 'fa-chart-pie', open: true,
     items: [
-      { id: 'dashboard', label: 'Interactive BI Dashboard', icon: 'fa-gauge-high', perm: 'dashboard' },
-      { id: 'reports', label: 'Report Center (16+)', icon: 'fa-chart-line', perm: 'reports' }
+      { id: 'dashboard', en: 'Interactive BI Dashboard', my: 'BI ဒက်ရှ်ဘုတ်', icon: 'fa-gauge-high', perm: 'dashboard' },
+      { id: 'reports', en: 'Report Center (20)', my: 'အစီရင်ခံစာများ (၂၀)', icon: 'fa-chart-line', perm: 'reports' }
     ]
   },
   {
-    id: 'grp-sales', label: 'Sales & Delivery', icon: 'fa-bag-shopping', open: false,
+    id: 'grp-sales', en: 'Sales & Delivery', my: 'အရောင်း နှင့် ပို့ဆောင်ရေး', icon: 'fa-bag-shopping', open: false,
     items: [
-      { id: 'sales', label: 'Sales Orders', icon: 'fa-file-invoice-dollar', perm: 'sales' },
-      { id: 'quotations', label: 'Quotations', icon: 'fa-file-signature', perm: 'quotations' },
-      { id: 'deliveries', label: 'Delivery & Waybill', icon: 'fa-truck-fast', perm: 'deliveries' },
-      { id: 'sales-returns', label: 'Sales Returns', icon: 'fa-rotate-left', perm: 'sales' },
-      { id: 'customers', label: 'Customers', icon: 'fa-users', perm: 'customers' }
+      { id: 'sales', en: 'Sales Orders', my: 'အရောင်းဘောက်ချာများ', icon: 'fa-file-invoice-dollar', perm: 'sales' },
+      { id: 'quotations', en: 'Quotations', my: 'ဈေးနှုန်းကမ်းလှမ်းလွှာ', icon: 'fa-file-signature', perm: 'quotations' },
+      { id: 'deliveries', en: 'Delivery & Waybill', my: 'ပစ္စည်းပို့ဆောင်မှု', icon: 'fa-truck-fast', perm: 'deliveries' },
+      { id: 'sales-returns', en: 'Sales Returns', my: 'အရောင်းပြန်သွင်း', icon: 'fa-rotate-left', perm: 'sales' },
+      { id: 'customers', en: 'Customers', my: 'ဖောက်သည်များ', icon: 'fa-users', perm: 'customers' }
     ]
   },
   {
-    id: 'grp-purchasing', label: 'Purchasing', icon: 'fa-cart-shopping', open: false,
+    id: 'grp-purchasing', en: 'Purchasing', my: 'အဝယ်စာရင်း', icon: 'fa-cart-shopping', open: false,
     items: [
-      { id: 'purchases', label: 'Purchase Orders', icon: 'fa-cart-plus', perm: 'purchases' },
-      { id: 'purchase-returns', label: 'Purchase Returns', icon: 'fa-truck-arrow-right', perm: 'purchases' },
-      { id: 'suppliers', label: 'Suppliers', icon: 'fa-industry', perm: 'suppliers' }
+      { id: 'purchases', en: 'Purchase Orders', my: 'အဝယ်ဘောက်ချာများ', icon: 'fa-cart-plus', perm: 'purchases' },
+      { id: 'purchase-returns', en: 'Purchase Returns', my: 'အဝယ်ပြန်ပို့', icon: 'fa-truck-arrow-right', perm: 'purchases' },
+      { id: 'suppliers', en: 'Suppliers', my: 'ကုန်ပစ္စည်းတင်သွင်းသူများ', icon: 'fa-industry', perm: 'suppliers' }
     ]
   },
   {
-    id: 'grp-inventory', label: 'Inventory & BOM', icon: 'fa-boxes-stacked', open: false,
+    id: 'grp-inventory', en: 'Inventory & BOM', my: 'ကုန်ပစ္စည်း နှင့် BOM', icon: 'fa-boxes-stacked', open: false,
     items: [
-      { id: 'products', label: 'Products Setup', icon: 'fa-box-open', perm: 'inventory' },
-      { id: 'stock-list', label: 'Stock & FIFO Valuation', icon: 'fa-warehouse', perm: 'inventory' },
-      { id: 'transfers', label: 'Stock Transfer', icon: 'fa-right-left', perm: 'inventory' },
-      { id: 'adjustments', label: 'Stock Adjustment', icon: 'fa-sliders', perm: 'inventory' },
-      { id: 'serials', label: 'Serials & Warranty', icon: 'fa-barcode', perm: 'inventory' },
-      { id: 'bom', label: 'BOM Recipes & List', icon: 'fa-industry', perm: 'bom' }
+      { id: 'products', en: 'Products Setup', my: 'ကုန်ပစ္စည်းစာရင်း', icon: 'fa-box-open', perm: 'inventory' },
+      { id: 'stock-list', en: 'Stock & FIFO Valuation', my: 'လက်ကျန် နှင့် FIFO တန်ဖိုး', icon: 'fa-warehouse', perm: 'inventory' },
+      { id: 'transfers', en: 'Stock Transfer', my: 'ဂိုဒေါင်လွှဲပြောင်းမှု', icon: 'fa-right-left', perm: 'inventory' },
+      { id: 'adjustments', en: 'Stock Adjustment', my: 'လက်ကျန်ချိန်ညှိမှု', icon: 'fa-sliders', perm: 'inventory' },
+      { id: 'serials', en: 'Serials & Warranty', my: 'Serial နှင့် အာမခံ', icon: 'fa-barcode', perm: 'inventory' },
+      { id: 'bom', en: 'BOM Recipes & List', my: 'BOM ထုတ်လုပ်မှု', icon: 'fa-industry', perm: 'bom' }
     ]
   },
   {
-    id: 'grp-consign', label: 'Consignment', icon: 'fa-people-carry-box', open: false,
+    id: 'grp-consign', en: 'Consignment', my: 'အပ်ကုန်စာရင်း', icon: 'fa-people-carry-box', open: false,
     items: [
-      { id: 'consign-in', label: 'Consignment In (Vendor)', icon: 'fa-dolly', perm: 'consignment' },
-      { id: 'consign-out', label: 'Consignment Out (Dealer)', icon: 'fa-store', perm: 'consignment' }
+      { id: 'consign-in', en: 'Consignment In (Vendor)', my: 'အပ်ကုန်လက်ခံ', icon: 'fa-dolly', perm: 'consignment' },
+      { id: 'consign-out', en: 'Consignment Out (Dealer)', my: 'အပ်ကုန်ပေးပို့', icon: 'fa-store', perm: 'consignment' }
     ]
   },
   {
-    id: 'grp-accounts', label: 'Accounts & Finance', icon: 'fa-landmark', open: false,
+    id: 'grp-accounts', en: 'Accounts & Finance', my: 'ငွေစာရင်း နှင့် ဘဏ္ဍာရေး', icon: 'fa-landmark', open: false,
     items: [
-      { id: 'cashbook', label: 'Cashbook & Closing', icon: 'fa-book-open', perm: 'accounts' },
-      { id: 'payments', label: 'A/R, A/P & Payments', icon: 'fa-money-bill-transfer', perm: 'accounts' },
-      { id: 'expenses', label: 'Operating Expenses', icon: 'fa-receipt', perm: 'accounts' }
+      { id: 'cashbook', en: 'Cashbook & Closing', my: 'ငွေစာရင်း နှင့် နေ့စဉ်ပိတ်စာရင်း', icon: 'fa-book-open', perm: 'accounts' },
+      { id: 'payments', en: 'A/R, A/P & Payments', my: 'ရရန်/ပေးရန် နှင့် ငွေချေမှု', icon: 'fa-money-bill-transfer', perm: 'accounts' },
+      { id: 'expenses', en: 'Operating Expenses', my: 'အသုံးစရိတ်များ', icon: 'fa-receipt', perm: 'accounts' }
     ]
   },
   {
-    id: 'grp-settings', label: 'Settings & Admin', icon: 'fa-gear', open: false,
+    id: 'grp-settings', en: 'Settings & Admin', my: 'ဆက်တင် နှင့် စီမံခန့်ခွဲမှု', icon: 'fa-gear', open: false,
     items: [
-      { id: 'company', label: 'Company & Logo', icon: 'fa-building', perm: 'settings' },
-      { id: 'users', label: 'Users, Login & Rights', icon: 'fa-user-shield', perm: 'settings' },
-      { id: 'telegram', label: 'Telegram Bot Alerts', icon: 'fa-paper-plane', perm: 'settings' },
-      { id: 'categories', label: '3-Layer Categories', icon: 'fa-sitemap', perm: 'settings' },
-      { id: 'exp-categories', label: 'Expense Categories', icon: 'fa-tags', perm: 'settings' },
-      { id: 'pay-methods', label: 'Payment Methods', icon: 'fa-credit-card', perm: 'settings' },
-      { id: 'tax-tiers', label: 'Tax Tiers', icon: 'fa-percent', perm: 'settings' },
-      { id: 'pay-terms', label: 'Payment Terms', icon: 'fa-calendar-days', perm: 'settings' },
-      { id: 'price-tiers', label: 'Price Tiers', icon: 'fa-layer-group', perm: 'settings' },
-      { id: 'warehouses', label: 'Warehouses', icon: 'fa-warehouse', perm: 'settings' },
-      { id: 'promotions', label: 'Promotions', icon: 'fa-bullhorn', perm: 'settings' },
-      { id: 'backup', label: 'Backup & Audit Logs', icon: 'fa-database', perm: 'settings' }
+      { id: 'company', en: 'Company & Logo', my: 'ကုမ္ပဏီ နှင့် လိုဂို', icon: 'fa-building', perm: 'settings' },
+      { id: 'users', en: 'Users, Login & Rights', my: 'အသုံးပြုသူ နှင့် ခွင့်ပြုချက်', icon: 'fa-user-shield', perm: 'settings' },
+      { id: 'categories', en: '3-Layer Categories', my: 'ကုန်ပစ္စည်းအမျိုးအစား (၃ ဆင့်)', icon: 'fa-sitemap', perm: 'settings' },
+      { id: 'exp-categories', en: 'Expense Categories', my: 'အသုံးစရိတ်အမျိုးအစား', icon: 'fa-tags', perm: 'settings' },
+      { id: 'pay-methods', en: 'Payment Methods', my: 'ငွေပေးချေမှုနည်းလမ်း', icon: 'fa-credit-card', perm: 'settings' },
+      { id: 'tax-tiers', en: 'Tax Tiers', my: 'အခွန်နှုန်းထားများ', icon: 'fa-percent', perm: 'settings' },
+      { id: 'pay-terms', en: 'Payment Terms', my: 'ငွေချေကာလသတ်မှတ်ချက်', icon: 'fa-calendar-days', perm: 'settings' },
+      { id: 'price-tiers', en: 'Price Tiers', my: 'ဖောက်သည်အဆင့် နှင့် လျှော့ဈေး', icon: 'fa-layer-group', perm: 'settings' },
+      { id: 'warehouses', en: 'Warehouses', my: 'ဂိုဒေါင် / ဆိုင်ခွဲများ', icon: 'fa-warehouse', perm: 'settings' },
+      { id: 'promotions', en: 'Promotions', my: 'ပရိုမိုးရှင်းများ', icon: 'fa-bullhorn', perm: 'settings' },
+      { id: 'print', en: 'Print & Barcode Setup', my: 'ဘောက်ချာ နှင့် ဘားကုတ်ပုံစံ', icon: 'fa-print', perm: 'settings' },
+      { id: 'activity', en: 'Activity Logs', my: 'လုပ်ဆောင်ချက်မှတ်တမ်း', icon: 'fa-clock-rotate-left', perm: 'settings' },
+      { id: 'backup', en: 'Backup & Currencies', my: 'Backup နှင့် ငွေကြေးလဲနှုန်း', icon: 'fa-database', perm: 'settings' }
     ]
   }
 ];
 
 const ROUTES = {
-  dashboard: { title: 'Interactive BI Dashboard', file: './modules/dashboard.js', fn: 'renderDashboard' },
-  reports: { title: 'Report Center (16+)', file: './modules/reports.js', fn: 'renderReports' },
-  sales: { title: 'Sales Orders', file: './modules/sales.js', fn: 'renderSales' },
-  quotations: { title: 'Quotations', file: './modules/sales.js', fn: 'renderQuotations' },
-  deliveries: { title: 'Delivery & Waybill', file: './modules/deliveries.js', fn: 'renderDeliveries' },
-  'sales-returns': { title: 'Sales Returns', file: './modules/sales.js', fn: 'renderSalesReturns' },
-  customers: { title: 'Customers', file: './modules/customers.js', fn: 'renderCustomers' },
-  purchases: { title: 'Purchase Orders', file: './modules/purchases.js', fn: 'renderPurchases' },
-  'purchase-returns': { title: 'Purchase Returns', file: './modules/purchases.js', fn: 'renderPurchaseReturns' },
-  suppliers: { title: 'Suppliers', file: './modules/purchases.js', fn: 'renderSuppliers' },
-  products: { title: 'Products Setup', file: './modules/inventory.js', fn: 'renderProducts' },
-  'stock-list': { title: 'Stock & FIFO Valuation', file: './modules/inventory.js', fn: 'renderStockList' },
-  transfers: { title: 'Stock Transfer', file: './modules/inventory.js', fn: 'renderTransfers' },
-  adjustments: { title: 'Stock Adjustment', file: './modules/inventory.js', fn: 'renderAdjustments' },
-  serials: { title: 'Serial No., Warranty & Expiry', file: './modules/serials.js', fn: 'renderSerials' },
-  bom: { title: 'BOM Recipes & List', file: './modules/bom.js', fn: 'renderBOM', altFn: 'renderBom' },
-  'consign-in': { title: 'Consignment In (Vendor)', file: './modules/consignment.js', fn: 'renderConsignmentIn', tab: 'IN' },
-  'consign-out': { title: 'Consignment Out (Dealer)', file: './modules/consignment.js', fn: 'renderConsignmentOut', tab: 'OUT' },
-  cashbook: { title: 'Cashbook & Daily Closing', file: './modules/cashbook.js', fn: 'renderCashbook' },
-  payments: { title: 'A/R, A/P & Payments', file: './modules/accounts.js', fn: 'renderPayments' },
-  expenses: { title: 'Operating Expenses', file: './modules/accounts.js', fn: 'renderExpenses' },
-  company: { title: 'Company & Logo', file: './modules/settings.js', fn: 'renderCompanySettings', tab: 'company' },
-  users: { title: 'Users, Login & Rights', file: './modules/users-settings.js', fn: 'renderUsersSettings' },
-  categories: { title: '3-Layer Categories', file: './modules/settings.js', fn: 'renderCategoriesSettings', tab: 'categories' },
-  'exp-categories': { title: 'Expense Categories', file: './modules/settings.js', fn: 'renderExpenseCategories', tab: 'exp-categories' },
-  'pay-methods': { title: 'Payment Methods', file: './modules/settings.js', fn: 'renderPaymentMethods', tab: 'pay-methods' },
-  'tax-tiers': { title: 'Tax Tiers', file: './modules/settings.js', fn: 'renderTaxTiers', tab: 'tax-tiers' },
-  'pay-terms': { title: 'Payment Terms', file: './modules/settings.js', fn: 'renderPaymentTerms', tab: 'pay-terms' },
-  'price-tiers': { title: 'Price Tiers', file: './modules/settings.js', fn: 'renderPriceTiers', tab: 'price-tiers' },
-  warehouses: { title: 'Warehouses', file: './modules/settings.js', fn: 'renderWarehouses', tab: 'warehouses' },
-  promotions: { title: 'Promotions', file: './modules/settings.js', fn: 'renderPromotions', tab: 'promotions' },
-  backup: { title: 'Backup & Audit Logs', file: './modules/settings.js', fn: 'renderBackupAudit', tab: 'backup' }
+  dashboard: { en: 'Interactive BI Dashboard', my: 'BI ဒက်ရှ်ဘုတ်', file: './modules/dashboard.js', fn: 'renderDashboard' },
+  reports: { en: 'Report Center (20)', my: 'အစီရင်ခံစာများ (၂၀)', file: './modules/reports.js', fn: 'renderReports' },
+  sales: { en: 'Sales Orders', my: 'အရောင်းဘောက်ချာများ', file: './modules/sales.js', fn: 'renderSales' },
+  quotations: { en: 'Quotations', my: 'ဈေးနှုန်းကမ်းလှမ်းလွှာ', file: './modules/sales.js', fn: 'renderQuotations' },
+  deliveries: { en: 'Delivery & Waybill', my: 'ပစ္စည်းပို့ဆောင်မှု', file: './modules/deliveries.js', fn: 'renderDeliveries' },
+  'sales-returns': { en: 'Sales Returns', my: 'အရောင်းပြန်သွင်း', file: './modules/sales.js', fn: 'renderSalesReturns' },
+  customers: { en: 'Customers', my: 'ဖောက်သည်များ', file: './modules/customers.js', fn: 'renderCustomers' },
+  purchases: { en: 'Purchase Orders', my: 'အဝယ်ဘောက်ချာများ', file: './modules/purchases.js', fn: 'renderPurchases' },
+  'purchase-returns': { en: 'Purchase Returns', my: 'အဝယ်ပြန်ပို့', file: './modules/purchases.js', fn: 'renderPurchaseReturns' },
+  suppliers: { en: 'Suppliers', my: 'ကုန်ပစ္စည်းတင်သွင်းသူများ', file: './modules/purchases.js', fn: 'renderSuppliers' },
+  inventory: { en: 'Stock & FIFO Valuation', my: 'လက်ကျန် နှင့် FIFO တန်ဖိုး', file: './modules/inventory.js', fn: 'renderStockList' },
+  products: { en: 'Products Setup', my: 'ကုန်ပစ္စည်းစာရင်း', file: './modules/inventory.js', fn: 'renderProducts' },
+  'stock-list': { en: 'Stock & FIFO Valuation', my: 'လက်ကျန် နှင့် FIFO တန်ဖိုး', file: './modules/inventory.js', fn: 'renderStockList' },
+  transfers: { en: 'Stock Transfer', my: 'ဂိုဒေါင်လွှဲပြောင်းမှု', file: './modules/inventory.js', fn: 'renderTransfers' },
+  adjustments: { en: 'Stock Adjustment', my: 'လက်ကျန်ချိန်ညှိမှု', file: './modules/inventory.js', fn: 'renderAdjustments' },
+  serials: { en: 'Serial No., Warranty & Expiry', my: 'Serial နှင့် အာမခံ', file: './modules/serials.js', fn: 'renderSerials' },
+  bom: { en: 'BOM Recipes & List', my: 'BOM ထုတ်လုပ်မှု', file: './modules/bom.js', fn: 'renderBOM', altFn: 'renderBom' },
+  'consign-in': { en: 'Consignment In (Vendor)', my: 'အပ်ကုန်လက်ခံ', file: './modules/consignment.js', fn: 'renderConsignmentIn', tab: 'IN' },
+  'consign-out': { en: 'Consignment Out (Dealer)', my: 'အပ်ကုန်ပေးပို့', file: './modules/consignment.js', fn: 'renderConsignmentOut', tab: 'OUT' },
+  consignment_out: { en: 'Consignment Out (Dealer)', my: 'အပ်ကုန်ပေးပို့', file: './modules/consignment.js', fn: 'renderConsignmentOut', tab: 'OUT' },
+  cashbook: { en: 'Cashbook & Daily Closing', my: 'ငွေစာရင်း နှင့် နေ့စဉ်ပိတ်စာရင်း', file: './modules/cashbook.js', fn: 'renderCashbook' },
+  payments: { en: 'A/R, A/P & Payments', my: 'ရရန်/ပေးရန် နှင့် ငွေချေမှု', file: './modules/accounts.js', fn: 'renderPayments' },
+  expenses: { en: 'Operating Expenses', my: 'အသုံးစရိတ်များ', file: './modules/accounts.js', fn: 'renderExpenses' },
+  company: { en: 'Company & Logo', my: 'ကုမ္ပဏီ နှင့် လိုဂို', file: './modules/settings.js', fn: 'renderCompanySettings', tab: 'company' },
+  users: { en: 'Users, Login & Rights', my: 'အသုံးပြုသူ နှင့် ခွင့်ပြုချက်', file: './modules/settings.js', fn: 'renderUsersTab', tab: 'users' },
+  categories: { en: '3-Layer Categories', my: 'ကုန်ပစ္စည်းအမျိုးအစား (၃ ဆင့်)', file: './modules/settings.js', fn: 'renderCategoriesSettings', tab: 'categories' },
+  'exp-categories': { en: 'Expense Categories', my: 'အသုံးစရိတ်အမျိုးအစား', file: './modules/settings.js', fn: 'renderExpenseCategories', tab: 'exp_cats' },
+  'pay-methods': { en: 'Payment Methods', my: 'ငွေပေးချေမှုနည်းလမ်း', file: './modules/settings.js', fn: 'renderPaymentMethods', tab: 'payments' },
+  'tax-tiers': { en: 'Tax Tiers', my: 'အခွန်နှုန်းထားများ', file: './modules/settings.js', fn: 'renderTaxTiers', tab: 'tax' },
+  'pay-terms': { en: 'Payment Terms', my: 'ငွေချေကာလသတ်မှတ်ချက်', file: './modules/settings.js', fn: 'renderPaymentTerms', tab: 'terms' },
+  'price-tiers': { en: 'Price Tiers', my: 'ဖောက်သည်အဆင့် နှင့် လျှော့ဈေး', file: './modules/settings.js', fn: 'renderPriceTiers', tab: 'tiers' },
+  warehouses: { en: 'Warehouses', my: 'ဂိုဒေါင် / ဆိုင်ခွဲများ', file: './modules/settings.js', fn: 'renderWarehouses', tab: 'warehouses' },
+  promotions: { en: 'Promotions', my: 'ပရိုမိုးရှင်းများ', file: './modules/settings.js', fn: 'renderPromotions', tab: 'promotions' },
+  print: { en: 'Print & Barcode Setup', my: 'ဘောက်ချာ နှင့် ဘားကုတ်ပုံစံ', file: './modules/settings.js', fn: 'renderPrintSettings', tab: 'print' },
+  activity: { en: 'Activity Logs', my: 'လုပ်ဆောင်ချက်မှတ်တမ်း', file: './modules/settings.js', fn: 'renderActivityLog', tab: 'activity' },
+  backup: { en: 'Backup & Currencies', my: 'Backup နှင့် ငွေကြေးလဲနှုန်း', file: './modules/settings.js', fn: 'renderBackupAudit', tab: 'backup' }
 };
 
 let currentRoute = 'dashboard';
 let deferredInstallPrompt = null;
+let lastKnownBrand = null;
+
+function isMy() {
+  const cur = localStorage.getItem('erp_lang') || i18n?.lang || i18n?.currentLang || 'en';
+  return cur === 'my' || cur === 'mm';
+}
+
+function lbl(obj) {
+  return isMy() ? (obj.my || obj.en) : obj.en;
+}
 
 function hasPerm(perm) {
   const emp = window.ERP?.currentEmployee;
   if (!emp) return true;
   const perms = emp.permissions || [];
   return perms.includes('all') || perms.includes(perm);
+}
+
+function forceCloseModal() {
+  try { Utils.closeModal?.(); } catch (_) {}
+  const modal = document.getElementById('app-modal');
+  if (modal) {
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+  }
 }
 
 window.ERP = {
@@ -142,13 +167,10 @@ window.ERP = {
     const e = window.ERP.currentEmployee;
     return !e || (e.permissions || []).includes('all') || e.viewPnL === true;
   },
-  closeModal: () => Utils.closeModal(),
+  closeModal: forceCloseModal,
   navigate: (route) => navigate(route),
   refreshHeader: () => syncBrandAndCurrencies(),
-  openTelegramConfig: async () => {
-    const { TelegramAlert } = await import('./core/telegram.js');
-    await TelegramAlert.openConfigModal();
-  }
+  reloadHeader: () => syncBrandAndCurrencies()
 };
 
 function getEl(...ids) {
@@ -168,7 +190,6 @@ function getAllEls(...ids) {
   return out;
 }
 
-// Smart finders for v1.2 index.html controls
 function findCurrencySelect() {
   return getEl('currency-select', 'cur-select', 'header-currency', 'global-currency')
     || document.querySelector('header select');
@@ -196,27 +217,63 @@ function findLogoutButton() {
     );
 }
 
-function styleLogoContainer(wrap, logoUrl) {
+function styleLogoContainer(wrap, logoUrl, sizePx = 56) {
   if (!wrap) return;
   wrap.classList.remove(
     'bg-blue-600', 'bg-blue-500', 'bg-blue-700', 'bg-indigo-600', 'bg-sky-600',
-    'text-white', 'w-8', 'h-8', 'w-9', 'h-9', 'w-10', 'h-10', 'w-11', 'h-11'
+    'text-white', 'w-8', 'h-8', 'w-9', 'h-9', 'w-10', 'h-10', 'w-11', 'h-11', 'w-12', 'h-12'
   );
   wrap.classList.add(
-    'bg-white', 'p-1.5', 'rounded-xl', 'shadow-sm', 'w-14', 'h-14',
+    'bg-white', 'p-1.5', 'rounded-2xl', 'shadow-sm', 'border', 'border-slate-200',
     'shrink-0', 'flex', 'items-center', 'justify-center', 'overflow-hidden'
   );
   wrap.style.backgroundColor = '#ffffff';
-  wrap.style.width = '56px';
-  wrap.style.height = '56px';
+  wrap.style.width = sizePx + 'px';
+  wrap.style.height = sizePx + 'px';
 
   if (logoUrl) {
-    if (wrap.tagName === 'IMG') {
-      wrap.src = logoUrl;
-    } else {
-      wrap.innerHTML = '<img src="' + logoUrl + '" alt="Logo" class="w-full h-full object-contain" />';
-    }
+    if (wrap.tagName === 'IMG') wrap.src = logoUrl;
+    else wrap.innerHTML = '<img src="' + logoUrl + '" alt="Logo" class="w-full h-full object-contain" />';
   }
+}
+
+function applyBrandToDOM(brand) {
+  if (!brand) return;
+  lastKnownBrand = brand;
+  const compName = brand.companyName || 'SmartBiz ERP';
+  const nameEl = getEl('sidebar-company-name', 'brand-name', 'company-name');
+  const authNameEl = getEl('auth-company-name');
+  const verEl = getEl('brand-version', 'app-version') || nameEl?.nextElementSibling;
+  const authVerEl = authNameEl?.nextElementSibling;
+  const logoWrap = getEl('sidebar-logo-wrap', 'brand-logo', 'company-logo');
+  const authLogoWrap = getEl('auth-logo-wrap');
+
+  if (nameEl) nameEl.textContent = compName;
+  if (authNameEl) authNameEl.textContent = compName;
+  if (verEl && /v\d|cloud/i.test(verEl.textContent || '')) verEl.textContent = APP_VERSION;
+  if (authVerEl && /version\s*1/i.test(authVerEl.textContent || '')) {
+    authVerEl.textContent = authVerEl.textContent.replace(/Version\s*1\.\d+/i, 'Version 2.0');
+  }
+
+  styleLogoContainer(logoWrap, brand.logoUrl, 56);
+  styleLogoContainer(authLogoWrap, brand.logoUrl, 80);
+}
+
+function saveBrandCache(brand) {
+  if (!brand) return;
+  lastKnownBrand = brand;
+  try { localStorage.setItem(BRAND_CACHE_KEY, JSON.stringify(brand)); } catch (_) {}
+}
+
+function applyCachedBrand() {
+  try {
+    const raw = localStorage.getItem(BRAND_CACHE_KEY);
+    if (raw) {
+      applyBrandToDOM(JSON.parse(raw));
+      return;
+    }
+  } catch (_) {}
+  if (lastKnownBrand) applyBrandToDOM(lastKnownBrand);
 }
 
 function closeMobileSidebar() {
@@ -234,28 +291,28 @@ function buildGroupMenuHtml() {
 
     const isActiveGrp = visibleItems.some(it => it.id === currentRoute);
     const isOpen = g.open || isActiveGrp;
-    const grpBtnCls = isActiveGrp
-      ? 'bg-blue-900/50 text-white border border-blue-500/40'
-      : 'text-slate-300 hover:bg-slate-800/80';
+    const grpBtnCls = isActiveGrp || isOpen
+      ? 'bg-blue-950/70 text-white border border-blue-700/60 shadow-sm'
+      : 'bg-slate-900/50 text-slate-200 border border-slate-800/90 hover:bg-slate-800/80';
 
     const itemsHtml = visibleItems.map(it => {
       const active = it.id === currentRoute;
       const btnCls = active
-        ? 'bg-blue-600 text-white font-bold shadow-sm'
+        ? 'bg-blue-600 text-white font-bold shadow-md shadow-blue-600/30'
         : 'text-slate-400 hover:text-white hover:bg-slate-800/70';
-      const icoCls = active ? 'text-white' : 'text-slate-500';
-      return '<button type="button" data-route="' + it.id + '" class="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs transition ' + btnCls + '">'
+      const icoCls = active ? 'text-white' : 'text-slate-400';
+      return '<button type="button" data-route="' + it.id + '" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] transition ' + btnCls + '">'
         + '<i class="fa-solid ' + it.icon + ' w-4 text-center ' + icoCls + '"></i>'
-        + '<span class="truncate">' + it.label + '</span></button>';
+        + '<span class="truncate">' + lbl(it) + '</span></button>';
     }).join('');
 
     htmlParts.push(
-      '<div class="mb-1.5">'
-      + '<button type="button" data-grp-toggle="' + g.id + '" class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition ' + grpBtnCls + '">'
-      + '<span class="flex items-center gap-2.5"><i class="fa-solid ' + g.icon + ' w-4 text-center text-blue-400"></i>' + g.label + '</span>'
-      + '<i class="fa-solid fa-chevron-down text-[10px] transition-transform ' + (isOpen ? '' : '-rotate-90') + '"></i>'
+      '<div class="mb-2.5">'
+      + '<button type="button" data-grp-toggle="' + g.id + '" class="w-full flex items-center justify-between px-3.5 py-3 rounded-2xl text-[13px] font-bold transition ' + grpBtnCls + '">'
+      + '<span class="flex items-center gap-3"><i class="fa-solid ' + g.icon + ' w-4 text-center text-blue-400"></i>' + lbl(g) + '</span>'
+      + '<i class="fa-solid ' + (isOpen ? 'fa-chevron-down' : 'fa-chevron-right') + ' text-[11px] text-slate-400"></i>'
       + '</button>'
-      + '<div data-grp-body="' + g.id + '" class="mt-1 space-y-0.5 pl-3 ' + (isOpen ? '' : 'hidden') + '">'
+      + '<div data-grp-body="' + g.id + '" class="mt-2 ml-4 pl-3 border-l border-slate-700/80 space-y-1 ' + (isOpen ? '' : 'hidden') + '">'
       + itemsHtml
       + '</div></div>'
     );
@@ -280,7 +337,7 @@ function buildBottomNavHtml() {
       return '<button type="button" data-route="' + it.id + '" class="flex flex-col items-center justify-center py-1 rounded-lg text-[10px] font-semibold '
         + (active ? 'text-blue-600 bg-blue-50 font-bold' : 'text-slate-500 hover:text-slate-800') + '">'
         + '<i class="fa-solid ' + it.icon + ' text-sm mb-0.5"></i>'
-        + '<span class="truncate max-w-full">' + it.label.split(' ')[0] + '</span></button>';
+        + '<span class="truncate max-w-full">' + lbl(it).split(' ')[0] + '</span></button>';
     }).join('')
     + '</div>';
 }
@@ -319,16 +376,6 @@ function renderSidebar() {
 }
 
 async function navigate(routeId) {
-  if (routeId === 'telegram') {
-    try {
-      const { TelegramAlert } = await import('./core/telegram.js');
-      await TelegramAlert.openConfigModal();
-    } catch (err) {
-      Utils.toast('Telegram module error: ' + err.message, 'error');
-    }
-    return;
-  }
-
   const target = ROUTES[routeId] ? routeId : 'dashboard';
   const cfg = ROUTES[target];
   currentRoute = target;
@@ -338,14 +385,14 @@ async function navigate(routeId) {
   renderSidebar();
 
   const titleEl = getEl('page-title');
-  if (titleEl) titleEl.textContent = cfg.title;
+  if (titleEl) titleEl.textContent = lbl(cfg);
 
   const main = getEl('main-content', 'app-content', 'view-container');
   if (!main) return;
 
   main.innerHTML = '<div class="card p-10 text-center text-slate-400 text-xs">'
     + '<i class="fa-solid fa-spinner fa-spin text-blue-600 text-lg mb-2"></i>'
-    + '<div>Loading ' + cfg.title + '...</div></div>';
+    + '<div>Loading ' + lbl(cfg) + '...</div></div>';
 
   try {
     const mod = await import(cfg.file);
@@ -368,28 +415,19 @@ async function syncBrandAndCurrencies() {
   try {
     const settingsList = await DB.getAll('settings');
     const s = settingsList[0] || {};
-    const nameEl = getEl('sidebar-company-name', 'brand-name', 'company-name');
-    const authNameEl = getEl('auth-company-name');
-    const verEl = getEl('brand-version', 'app-version') || nameEl?.nextElementSibling;
-    const logoWrap = getEl('sidebar-logo-wrap', 'brand-logo', 'company-logo');
-    const authLogoWrap = getEl('auth-logo-wrap');
-
-    const compName = s.companyName || 'SmartBiz ERP';
-    if (nameEl) nameEl.textContent = compName;
-    if (authNameEl) authNameEl.textContent = compName;
-    if (verEl && /v\d|cloud/i.test(verEl.textContent || '')) {
-      verEl.textContent = APP_VERSION;
-    }
-
-    styleLogoContainer(logoWrap, s.logoUrl);
-    styleLogoContainer(authLogoWrap, s.logoUrl);
+    const brand = {
+      companyName: s.companyName || 'SmartBiz ERP',
+      logoUrl: s.logoUrl || ''
+    };
+    saveBrandCache(brand);
+    applyBrandToDOM(brand);
 
     const currencies = Array.isArray(s.currencies) && s.currencies.length
       ? s.currencies
       : [
-          { code: 'MMK', rate: 1 },
-          { code: 'USD', rate: 4500 },
-          { code: 'THB', rate: 130 }
+          { code: 'MMK', symbol: 'Ks', rate: 1 },
+          { code: 'USD', symbol: '$', rate: 4500 },
+          { code: 'THB', symbol: '฿', rate: 130 }
         ];
 
     const curSel = findCurrencySelect();
@@ -452,8 +490,8 @@ async function openGlobalSearch() {
     const hits = [];
 
     Object.entries(ROUTES).forEach(([id, r]) => {
-      if (!q || has(r.title, id)) {
-        hits.push({ badge: 'Menu', label: r.title, sub: id, route: id });
+      if (!q || has(r.en, r.my, id)) {
+        hits.push({ badge: 'Menu', label: lbl(r), sub: id, route: id });
       }
     });
 
@@ -485,7 +523,7 @@ async function openGlobalSearch() {
     box.querySelectorAll('[data-gs-idx]').forEach(b => {
       b.onclick = () => {
         const hit = hits[Number(b.dataset.gsIdx)];
-        Utils.closeModal();
+        forceCloseModal();
         if (hit && hit.route) navigate(hit.route);
       };
     });
@@ -496,7 +534,68 @@ async function openGlobalSearch() {
   setTimeout(() => inp.focus(), 50);
 }
 
+function applyLanguage(nextLang) {
+  try {
+    localStorage.setItem('erp_lang', nextLang);
+    localStorage.setItem('lang', nextLang);
+  } catch (_) {}
+
+  if (i18n) {
+    if (typeof i18n.setLang === 'function') i18n.setLang(nextLang);
+    else if (typeof i18n.setLanguage === 'function') i18n.setLanguage(nextLang);
+    i18n.lang = nextLang;
+    i18n.currentLang = nextLang;
+  }
+
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    const val = i18n?.t?.(k);
+    if (val && val !== k) el.textContent = val;
+  });
+
+  const langBtn = findLangButton();
+  if (langBtn) langBtn.textContent = nextLang === 'my' ? 'မြန်မာ' : 'EN';
+}
+
+function bindGlobalModalClose() {
+  if (document.body.dataset.modalCloseBound) return;
+  document.body.dataset.modalCloseBound = '1';
+
+  document.addEventListener('click', (e) => {
+    const modal = document.getElementById('app-modal');
+    if (!modal || modal.classList.contains('hidden')) return;
+
+    if (e.target === modal) {
+      forceCloseModal();
+      return;
+    }
+
+    const btn = e.target.closest('button, [data-close-modal]');
+    if (!btn || !modal.contains(btn)) return;
+
+    const isCloseBtn =
+      btn.id === 'modal-close' ||
+      btn.id === 'app-modal-close' ||
+      btn.id === 'btn-close-modal' ||
+      btn.hasAttribute('data-close-modal') ||
+      btn.classList.contains('modal-close') ||
+      !!btn.querySelector('.fa-xmark, .fa-times, .fa-close') ||
+      /^[×✕x]$/i.test((btn.textContent || '').trim());
+
+    if (isCloseBtn) {
+      e.preventDefault();
+      forceCloseModal();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') forceCloseModal();
+  });
+}
+
 function bindTopbarAndPWA() {
+  bindGlobalModalClose();
+
   const menuBtn = getEl('mobile-menu-btn', 'btn-menu');
   const sb = getEl('sidebar');
   const ov = getEl('sidebar-overlay');
@@ -540,11 +639,11 @@ function bindTopbarAndPWA() {
 
   const langBtn = findLangButton();
   if (langBtn) {
+    langBtn.textContent = isMy() ? 'မြန်မာ' : 'EN';
     langBtn.onclick = () => {
-      const next = i18n.lang === 'my' ? 'en' : 'my';
-      if (i18n.setLang) i18n.setLang(next);
-      else i18n.lang = next;
-      langBtn.textContent = next === 'my' ? 'မြန်မာ' : 'EN';
+      const next = isMy() ? 'en' : 'my';
+      applyLanguage(next);
+      renderSidebar();
       navigate(currentRoute);
     };
   }
@@ -562,9 +661,11 @@ function bindTopbarAndPWA() {
   if (logoutBtn) {
     logoutBtn.onclick = async () => {
       if (!confirm('Sign out of SmartBiz ERP?')) return;
+      const savedBrand = lastKnownBrand;
       DB.clearCache?.();
+      saveBrandCache(savedBrand);
       if (Auth.logout) await Auth.logout();
-      window.location.reload();
+      applyCachedBrand();
     };
   }
 
@@ -592,6 +693,7 @@ async function startApp(employee) {
     canEditDelete: true, viewCostPrice: true, viewPnL: true, viewGPMargin: true
   };
 
+  applyLanguage(isMy() ? 'my' : 'en');
   updateSidebarUserDisplay(window.ERP.currentEmployee);
   await syncBrandAndCurrencies();
   bindTopbarAndPWA();
@@ -603,6 +705,8 @@ async function startApp(employee) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  bindGlobalModalClose();
+  applyCachedBrand();
   if (Auth && typeof Auth.init === 'function') {
     Auth.init((emp) => startApp(emp));
   } else {
