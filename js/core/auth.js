@@ -16,14 +16,14 @@ const auth = USE_FIREBASE
   : null;
 
 function showLoginUI(show) {
-  const loginEl = document.getElementById('login-screen');
+  const loginEl = document.getElementById('auth-screen') || document.getElementById('login-screen');
   const appEl = document.getElementById('app-shell') || document.getElementById('app-container');
   if (loginEl) loginEl.classList.toggle('hidden', !show);
   if (appEl) appEl.classList.toggle('hidden', show);
 }
 
 function setLoginError(msg = '') {
-  const errEl = document.getElementById('login-error');
+  const errEl = document.getElementById('login-error') || document.getElementById('auth-error');
   if (!errEl) {
     if (msg) Utils.toast(msg, 'error');
     return;
