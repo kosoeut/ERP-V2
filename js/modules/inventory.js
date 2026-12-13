@@ -9,6 +9,29 @@ import { Audit } from '../core/audit.js';
 const canMod = () => window.ERP?.canEditDelete ? window.ERP.canEditDelete() : true;
 const canCost = () => window.ERP?.canViewCost ? window.ERP.canViewCost() : false;
 
+async function launchScanInto(onCode) {
+  try {
+    const mod = await import('../core/scanner.js');
+    const sc = mod.Scanner || mod.default;
+    if (sc?.open) return sc.open(onCode);
+    if (sc?.scan) return sc.scan(onCode);
+    if (sc?.start) return sc.start(onCode);
+    Utils.toast('Scanner module not configured', 'error');
+  } catch (err) {
+    Utils.toast('Scanner error: ' + err.message, 'error');
+  }
+}
+
+function findProductByCode(products, code) {
+  const q = String(code || '').trim().toLowerCase();
+  if (!q) return null;
+  return products.find(p =>
+    String(p.barcode || '').trim().toLowerCase() === q ||
+    String(p.sku || '').trim().toLowerCase() === q ||
+    String(p.name || '').trim().toLowerCase() === q
+  ) || null;
+}
+
 // Normalize old single-item & new multi-item transfer/adjustment records
 function getTransferItems(t) {
   if (Array.isArray(t.items) && t.items.length) return t.items;
@@ -119,7 +142,7 @@ async function openProductInspector(prodId) {
 }
 
 /* =========================================================
-   1. PRODUCTS SETUP (3-LAYER CATEGORIES + CUSTOM BARCODE)
+1. PRODUCTS SETUP (3-LAYER CATEGORIES + CUSTOM BARCODE + SCAN)
    ========================================================= */
 export async function renderProducts(container) {
   const [products, warehouses, tiers, categories, settingsList] = await Promise.all([
@@ -140,12 +163,15 @@ export async function renderProducts(container) {
           <input type="file" id="inp-imp-prod" accept=".xlsx,.xls,.csv" class="hidden" />
         </label>
       </div>
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap gap-2 items-center">
         <select id="prod-cat-flt" class="input-field w-40 text-xs">
           <option value="">All Layer-1 Categories</option>
           ${l1Cats.map(c => `<option value="${c.id}">${c.name}</option>`).join('')}
         </select>
-        <input id="prod-search" class="input-field w-48 sm:w-56 text-xs" placeholder="Search SKU, Barcode, Name..." />
+        <div class="flex gap-1">
+          <input id="prod-search" class="input-field w-44 sm:w-52 text-xs" placeholder="Search SKU, Barcode, Name..." />
+          <button type="button" id="btn-scan-prod-search" class="btn-secondary px-2.5 text-xs text-blue-700 border-blue-200 bg-blue-50/70" title="Scan Barcode / QR"><i class="fa-solid fa-barcode"></i></button>
+        </div>
       </div>
     </div>
 
@@ -219,10 +245,16 @@ export async function renderProducts(container) {
         renderProducts(container);
       }
     });
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('prod-search').oninput = drawRows;
   document.getElementById('prod-cat-flt').onchange = drawRows;
+  document.getElementById('btn-scan-prod-search').onclick = () => launchScanInto((code) => {
+    const inp = document.getElementById('prod-search');
+    inp.value = String(code || '').trim();
+    drawRows();
+  });
   document.getElementById('btn-add-prod').onclick = () => openProductModal(null, warehouses, tiers, categories, container);
 
   document.getElementById('btn-exp-prod').onclick = () => {
@@ -293,7 +325,11 @@ function openProductModal(existing, warehouses, tiers, categories, container) {
         <div><label class="text-xs font-semibold">SKU *</label><input id="p-sku" class="input-field" value="${p.sku}"></div>
         <div>
           <label class="text-xs font-semibold">Barcode</label>
-          <div class="flex gap-1"><input id="p-bc" class="input-field flex-1" value="${p.barcode || ''}"><button type="button" id="btn-gen-bc" class="btn-secondary px-2 shrink-0"><i class="fa-solid fa-wand-magic-sparkles"></i></button></div>
+          <div class="flex gap-1">
+            <input id="p-bc" class="input-field flex-1" value="${p.barcode || ''}">
+            <button type="button" id="btn-scan-bc" class="btn-secondary px-2 shrink-0 text-blue-700 border-blue-200 bg-blue-50/70" title="Scan Barcode"><i class="fa-solid fa-barcode"></i></button>
+            <button type="button" id="btn-gen-bc" class="btn-secondary px-2 shrink-0" title="Auto Generate"><i class="fa-solid fa-wand-magic-sparkles"></i></button>
+          </div>
         </div>
         <div><label class="text-xs font-semibold">Item Type</label>
           <select id="p-type" class="input-field"><option value="standard" ${p.type !== 'bom' ? 'selected' : ''}>Standard / Raw</option><option value="bom" ${p.type === 'bom' ? 'selected' : ''}>BOM Finished</option></select>
@@ -367,6 +403,15 @@ function openProductModal(existing, warehouses, tiers, categories, container) {
   document.getElementById('p-img-url').oninput = (e) => { if (e.target.value.trim()) { imageData = e.target.value.trim(); document.getElementById('p-img-prev').innerHTML = `<img src="${imageData}" class="w-full h-full object-cover" />`; } };
   document.getElementById('p-img-clear').onclick = () => { imageData = ''; document.getElementById('p-img-url').value = ''; document.getElementById('p-img-prev').innerHTML = `<i class="fa-solid fa-camera text-slate-300 text-2xl"></i>`; };
   document.getElementById('btn-gen-bc').onclick = () => { document.getElementById('p-bc').value = BarcodeTool.generateCode(); };
+  document.getElementById('btn-scan-bc').onclick = () => launchScanInto((code) => {
+    const clean = String(code || '').trim();
+    if (!clean) return;
+    document.getElementById('p-bc').value = clean;
+    if (!document.getElementById('p-sku').value.trim()) {
+      document.getElementById('p-sku').value = clean;
+    }
+    Utils.toast(`Scanned barcode: ${clean}`);
+  });
 
   document.getElementById('f-prod').onsubmit = async (e) => {
     e.preventDefault();
@@ -437,7 +482,7 @@ function openLabelModal(product, companyName, savedCfg = {}) {
       </div>
 
       <div class="flex justify-end gap-2 pt-2 border-t">
-        <button onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
+        <button type="button" onclick="window.ERP.closeModal()" class="btn-secondary">${i18n.t('cancel')}</button>
         <button id="btn-do-lbl" class="btn-primary"><i class="fa-solid fa-print"></i> Print Stickers</button>
       </div>
     </div>`, 'md');
@@ -458,7 +503,7 @@ function openLabelModal(product, companyName, savedCfg = {}) {
 }
 
 /* =========================================================
-   2. FULL FIFO VALUATION & MULTI-LOCATION STOCK LIST
+2. FULL FIFO VALUATION & MULTI-LOCATION STOCK LIST (+ SCAN)
    ========================================================= */
 export async function renderStockList(container) {
   const [products, warehouses, tiers, valRep, settingsList] = await Promise.all([
@@ -486,7 +531,10 @@ export async function renderStockList(container) {
         <label class="btn-secondary text-xs cursor-pointer"><i class="fa-solid fa-file-import text-blue-600"></i> Import Stock<input type="file" id="inp-imp-stk" accept=".xlsx,.csv" class="hidden" /></label>
         <label class="flex items-center gap-1.5 text-xs font-semibold px-2"><input id="chk-low-only" type="checkbox" /> Low Stock Only</label>
       </div>
-      <input id="stk-search" class="input-field w-56 text-xs" placeholder="Search SKU, Product, Category..." />
+      <div class="flex gap-1">
+        <input id="stk-search" class="input-field w-48 sm:w-56 text-xs" placeholder="Search SKU, Barcode, Product..." />
+        <button type="button" id="btn-scan-stk-search" class="btn-secondary px-2.5 text-xs text-blue-700 border-blue-200 bg-blue-50/70" title="Scan Barcode / QR"><i class="fa-solid fa-barcode"></i></button>
+      </div>
     </div>
 
     <div class="card overflow-x-auto">
@@ -512,7 +560,7 @@ export async function renderStockList(container) {
     const list = products.filter(p => {
       const sum = warehouses.reduce((a, w) => a + Number(p.stock?.[w.id] || 0), 0);
       if (lowOnly && sum > Number(p.minStock || 5)) return false;
-      return !q || `${p.sku} ${p.name} ${p.category || ''}`.toLowerCase().includes(q);
+      return !q || `${p.sku} ${p.barcode || ''} ${p.name} ${p.category || ''}`.toLowerCase().includes(q);
     });
 
     const tbody = document.getElementById('stk-tbody');
@@ -536,10 +584,16 @@ export async function renderStockList(container) {
         </tr>`;
     }).join('');
     tbody.querySelectorAll('[data-insp-s]').forEach(tr => tr.onclick = () => openProductInspector(tr.dataset.inspS));
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('stk-search').oninput = drawStock;
   document.getElementById('chk-low-only').onchange = drawStock;
+  document.getElementById('btn-scan-stk-search').onclick = () => launchScanInto((code) => {
+    const inp = document.getElementById('stk-search');
+    inp.value = String(code || '').trim();
+    drawStock();
+  });
   document.getElementById('btn-pr-fifo').onclick = () => {
     const bodyHTML = `<table><thead><tr><th>SKU</th><th>Product</th><th style="text-align:right;">Total Qty</th>${canCost() ? `<th style="text-align:right;">FIFO Avg Cost</th><th style="text-align:right;">FIFO Value</th>` : `<th style="text-align:right;">Retail Value</th>`}</tr></thead><tbody>
       ${valRep.byProduct.map(p => `<tr><td>${p.sku}</td><td>${p.name}</td><td style="text-align:right;">${p.qty}</td>${canCost() ? `<td style="text-align:right;">${Utils.formatMoney(p.fifoAvgCost)}</td><td style="text-align:right;font-weight:700;">${Utils.formatMoney(p.fifoValue)}</td>` : `<td style="text-align:right;">${Utils.formatMoney(p.retailValue)}</td>`}</tr>`).join('')}
@@ -586,7 +640,7 @@ export async function renderStockList(container) {
 }
 
 /* =========================================================
-   3. MULTI-ITEM STOCK TRANSFERS (FIXED SAVE + FIFO SYNC #4)
+3. MULTI-ITEM STOCK TRANSFERS (FIFO SYNC + SCAN PRODUCT)
    ========================================================= */
 export async function renderTransfers(container) {
   const [transfers, products, warehouses, settingsList] = await Promise.all([
@@ -657,9 +711,12 @@ export async function renderTransfers(container) {
           <div><label class="text-xs font-semibold">To Warehouse *</label><select id="tr-to" class="input-field">${warehouses.map(w => `<option value="${w.id}" ${w.id === t.toId ? 'selected' : ''}>${w.name}</option>`).join('')}</select></div>
         </div>
 
-        <div class="flex justify-between items-center pt-2 border-t">
+        <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t">
           <span class="text-xs font-bold text-slate-700">Transfer Line Items (Multi-Items)</span>
-          <button type="button" id="tr-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
+          <div class="flex gap-2">
+            <button type="button" id="tr-scan-btn" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan Product</button>
+            <button type="button" id="tr-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Item</button>
+          </div>
         </div>
 
         <div id="tr-alert" class="hidden p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-700 text-xs font-semibold"></div>
@@ -743,6 +800,19 @@ export async function renderTransfers(container) {
     renderLines();
     document.getElementById('tr-from').onchange = updateValidation;
     document.getElementById('tr-add-ln').onclick = () => { lines.push({ productId: products[0].id, qty: 1 }); renderLines(); };
+    document.getElementById('tr-scan-btn').onclick = () => launchScanInto((code) => {
+      const hit = findProductByCode(products, code);
+      if (!hit) return Utils.toast(`Product not found for code: ${code}`, 'error');
+      const existingLine = lines.find(l => l.productId === hit.id);
+      if (existingLine) {
+        existingLine.qty = Number(existingLine.qty || 0) + 1;
+        Utils.toast(`+1 Qty: ${hit.name} (Total: ${existingLine.qty})`);
+      } else {
+        lines.push({ productId: hit.id, qty: 1 });
+        Utils.toast(`Added: ${hit.name}`);
+      }
+      renderLines();
+    });
 
     document.getElementById('f-tr').onsubmit = async (e) => {
       e.preventDefault();
@@ -849,6 +919,7 @@ export async function renderTransfers(container) {
         settings, forceA4: true
       });
     });
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('tr-search').oninput = drawList;
@@ -877,7 +948,7 @@ export async function renderTransfers(container) {
 }
 
 /* =========================================================
-   4. MULTI-ITEM, MULTI-LOCATION STOCK ADJUSTMENTS (FIXED SAVE #2)
+4. MULTI-ITEM, MULTI-LOCATION STOCK ADJUSTMENTS (+ SCAN)
    ========================================================= */
 export async function renderAdjustments(container) {
   const [adjustments, products, warehouses, settingsList] = await Promise.all([
@@ -947,9 +1018,12 @@ export async function renderAdjustments(container) {
           <div class="md:col-span-2"><label class="text-xs font-semibold">Reason / Audit Remarks (Paragraph) *</label><textarea id="adj-reason" rows="2" class="input-field" placeholder="Physical cycle count, damage, expired stock...">${a.reason || ''}</textarea></div>
         </div>
 
-        <div class="flex justify-between items-center pt-2 border-t">
+        <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t">
           <span class="text-xs font-bold text-slate-700">Adjustment Lines (Any Product × Any Warehouse)</span>
-          <button type="button" id="adj-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Line</button>
+          <div class="flex gap-2">
+            <button type="button" id="adj-scan-btn" class="btn-secondary text-xs py-1 text-blue-700 border-blue-200 bg-blue-50/70"><i class="fa-solid fa-barcode"></i> Scan Product</button>
+            <button type="button" id="adj-add-ln" class="btn-primary text-xs py-1"><i class="fa-solid fa-plus"></i> Add Line</button>
+          </div>
         </div>
 
         <div class="border rounded-xl overflow-x-auto max-h-64">
@@ -1020,6 +1094,19 @@ export async function renderAdjustments(container) {
 
     renderLines();
     document.getElementById('adj-add-ln').onclick = () => { lines.push({ productId: products[0].id, warehouseId: warehouses[0].id, type: 'ADD', qty: 1 }); renderLines(); };
+    document.getElementById('adj-scan-btn').onclick = () => launchScanInto((code) => {
+      const hit = findProductByCode(products, code);
+      if (!hit) return Utils.toast(`Product not found for code: ${code}`, 'error');
+      const existingLine = lines.find(l => l.productId === hit.id);
+      if (existingLine) {
+        existingLine.qty = Number(existingLine.qty || 0) + 1;
+        Utils.toast(`+1 Qty: ${hit.name} (Total: ${existingLine.qty})`);
+      } else {
+        lines.push({ productId: hit.id, warehouseId: warehouses[0].id, type: 'ADD', qty: 1 });
+        Utils.toast(`Added: ${hit.name}`);
+      }
+      renderLines();
+    });
 
     document.getElementById('f-adj').onsubmit = async (e) => {
       e.preventDefault();
@@ -1121,6 +1208,7 @@ export async function renderAdjustments(container) {
         settings, forceA4: true
       });
     });
+    Utils.enableTableSort?.(container);
   };
 
   document.getElementById('adj-search').oninput = drawList;
@@ -1148,3 +1236,4 @@ export async function renderAdjustments(container) {
   });
   drawList();
 }
+// === END OF inventory.js ===
